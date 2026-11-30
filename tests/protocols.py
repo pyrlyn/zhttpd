@@ -54,6 +54,21 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == '/proxy/slow':
+            time.sleep(4.5)
+            self.send_response(200)
+            self.send_header('Content-Length', '4')
+            self.end_headers()
+            self.wfile.write(b'slow')
+            return
+        if self.path == '/proxy/cut':
+            # The upstream dies before the last chunk.
+            self.send_response(200)
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            self.wfile.write(b'4\r\npart\r\n')
+            self.close_connection = True
+            return
         self.send_response(200)
         self.send_header('Transfer-Encoding', 'chunked')
         self.end_headers()
@@ -159,6 +174,54 @@ def h2_exchange(port):
             events = h.receive_data(sock.recv(65536))
             if any(isinstance(e, h2.events.StreamEnded) and e.stream_id == sid for e in events):
                 break
+        # A directory redirect names the scheme and port the client reached.
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/dir'), end_stream=True)
+        sock.sendall(h.data_to_send())
+        fields, ended = {}, False
+        while not ended:
+            for e in h.receive_data(sock.recv(65536)):
+                if isinstance(e, h2.events.ResponseReceived) and e.stream_id == sid:
+                    fields = dict(e.headers)
+                ended = ended or (isinstance(e, h2.events.StreamEnded) and e.stream_id == sid)
+        assert fields[b':status'] == b'301', fields
+        assert fields[b'location'] == f'https://localhost:{port}/dir/'.encode(), fields
+        # Cookies split into fields arrive as one Cookie header.
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/cookie') + [(b'cookie', b'a=1'), (b'cookie', b'session=xyz')], end_stream=True)
+        sock.sendall(h.data_to_send())
+        body, ended = b'', False
+        while not ended:
+            for e in h.receive_data(sock.recv(65536)):
+                if isinstance(e, h2.events.DataReceived) and e.stream_id == sid:
+                    body += e.data
+                ended = ended or (isinstance(e, h2.events.StreamEnded) and e.stream_id == sid)
+        assert body == b'1 xyz a=1; session=xyz', body
+        # A body cut short upstream is reset, never ended as if it were complete.
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/proxy/cut'), end_stream=True)
+        sock.sendall(h.data_to_send())
+        outcome = None
+        while outcome is None:
+            for e in h.receive_data(sock.recv(65536)):
+                if isinstance(e, (h2.events.StreamEnded, h2.events.StreamReset)) and e.stream_id == sid:
+                    outcome = e
+            sock.sendall(h.data_to_send())
+        assert isinstance(outcome, h2.events.StreamReset), outcome
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/proxy/slow'), end_stream=True)
+        sock.sendall(h.data_to_send())
+        body, ended = b'', False
+        while not ended:
+            data = sock.recv(65536)
+            assert data, 'connection closed while the stream was in progress'
+            for e in h.receive_data(data):
+                if isinstance(e, h2.events.DataReceived) and e.stream_id == sid:
+                    body += e.data
+                    h.acknowledge_received_data(e.flow_controlled_length, sid)
+                ended = ended or (isinstance(e, h2.events.StreamEnded) and e.stream_id == sid)
+            sock.sendall(h.data_to_send())
+        assert body == b'slow', body
 
 
 def h2_backpressure(port):
@@ -384,6 +447,15 @@ async def h3_headers(port):
         assert hs[b'x-echo'] == b'hello h3', hs
         assert hs[b'x-mixed-case'] == b'Keep Case', hs
 
+        # A directory redirect names the scheme and port the client reached.
+        sid = client._quic.get_next_available_stream_id()
+        status, _ = await asyncio.wait_for(client.request('/dir'), 10)
+        hs = dict(client.fields[sid])
+        assert status == 301 and hs[b'location'] == f'https://localhost:{port}/dir/'.encode(), (status, hs)
+        status, body = await asyncio.wait_for(client.request(
+            '/cookie', extra=[(b'cookie', b'a=1'), (b'cookie', b'session=xyz')]), 10)
+        assert status == 200 and body == b'1 xyz a=1; session=xyz', (status, body)
+
         # Connection-specific request fields are malformed (RFC 9114 4.2):
         # H3_MESSAGE_ERROR on that stream, and the connection stays usable.
         for bad in ([(b'connection', b'close')], [(b'transfer-encoding', b'chunked')],
@@ -587,6 +659,7 @@ def run():
                         '-subj', '/CN=localhost', '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True)
         (temp / 'large').write_bytes(LARGE)
         (temp / 'truncated').write_bytes(LARGE)
+        (temp / 'dir').mkdir()
         port = free_port()
         # Migration needs one engine per address: like nginx without
         # quic_bpf, a multi-worker reuseport group cannot steer a new path.
@@ -611,8 +684,12 @@ http {{
         ssl_certificate_key {key};
         root {temp};
         sendfile on;
+        # Shorter than the slow upstream: an HTTP/2 connection with a stream in
+        # progress is not idle.
+        keepalive_timeout 3s;
         location = / {{ return 200 "$server_protocol $scheme $remote_addr"; }}
         location = /worker {{ return 200 "$pid"; }}
+        location = /cookie {{ return 200 "$cookie_a $cookie_session $http_cookie"; }}
         location = /peer {{ return 200 "$remote_addr $remote_port $server_addr"; }}
         location /proxy {{ proxy_pass http://127.0.0.1:{upstream.server_port}; }}
         location /limited {{ client_max_body_size 10; return 200 accepted; }}

@@ -199,6 +199,11 @@ response = "ok"
             expect(port, '/large.txt', headers={'If-None-Match': etag}, status=304)
             expect(port, '/large.txt', 'PUT', status=405)
             expect(port, '/large.txt', headers={'Range': 'bytes=0-4'}, status=206)
+            # A stale If-Range validator gets the whole file, not a slice of a newer version.
+            modified = dict(headers)['Last-Modified']
+            expect(port, '/large.txt', headers={'Range': 'bytes=0-4', 'If-Range': modified}, status=206)
+            expect(port, '/large.txt', headers={'Range': 'bytes=0-4', 'If-Range': 'Thu, 01 Jan 1970 00:00:00 GMT'}, status=200)
+            expect(port, '/large.txt', headers={'Range': 'bytes=0-4', 'If-Range': etag}, status=200)
             expect(port, '/missing', status=404)
             expect(port, '/discard', 'POST', b'a' * 33, status=413)
             with connect(port) as sock:

@@ -182,6 +182,8 @@ fn runStmts(conn: *Conn, stmts: []const config.Stmt) !StmtResult {
             }
             ctx.uri = path;
             ctx.args = args;
+            // nginx treats a rewritten URI as internal, so it may reach `internal` locations.
+            ctx.internal = true;
             switch (rw.flag) {
                 .last => return .last,
                 .brk => return .brk,
@@ -449,7 +451,7 @@ fn serveOpenFile(conn: *Conn, meta: os.Meta, is_head: bool, mapped: ?*filecache.
             conn.setOutput(&.{conn.headSlice()});
             return;
         }
-        if (conn.req.header("range")) |rh| switch (parseRange(rh, meta.size)) {
+        if (conn.req.header("range")) |rh| if (ifRangeMatches(conn, meta, etag)) switch (parseRange(rh, meta.size)) {
             .none => {},
             .bad => {
                 conn.closeFile();
@@ -540,6 +542,19 @@ fn notModified(conn: *Conn, meta: os.Meta, etag: ?[]const u8) bool {
         };
     }
     return false;
+}
+
+/// RFC 9110 13.1.5: a stale If-Range validator means the client's partial copy
+/// is of another version, so it must get the whole file instead of a slice.
+fn ifRangeMatches(conn: *Conn, meta: os.Meta, etag: ?[]const u8) bool {
+    const ir = conn.req.header("if-range") orelse return true;
+    if (std.mem.endsWith(u8, ir, "\"")) {
+        // Weak validators never match for ranges.
+        const et = etag orelse return false;
+        return !std.mem.startsWith(u8, ir, "W/") and !std.mem.startsWith(u8, et, "W/") and eql(ir, et);
+    }
+    const t = response.parseHttpDate(ir) orelse return false;
+    return t == meta.mtime;
 }
 
 const Range = union(enum) { none, bad, ok: struct { start: u64, end: u64 } };
@@ -688,7 +703,8 @@ pub fn sendRedirect(conn: *Conn, code: u16, raw_target: []const u8) void {
         const host = if (lc.server_name_in_redirect) ctx.srv.primary_name else if (conn.req.host) |h| (router.normalizeHost(h, &hb) orelse ctx.srv.primary_name) else blk: {
             break :blk if (ctx.srv.primary_name.len > 0) ctx.srv.primary_name else hostLocal(conn, &hb);
         };
-        const https = conn.ssl != null;
+        // HTTP/2 and HTTP/3 requests run on a stream connection without its own TLS handle.
+        const https = ctx.scheme_https;
         const port = conn.local.port;
         const default_port: u16 = if (https) 443 else 80;
         loc = if (lc.port_in_redirect and port != default_port)
@@ -744,7 +760,9 @@ pub fn writeHead(conn: *Conn, status: u16, o: HeadOpts) void {
         w.print("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{}) catch {};
     };
     conn.head_len = w.end;
-    conn.ctx.sent_headers = conn.wbuf[0..w.end];
+    // File bodies are read into wbuf after the head is sent, so the access log
+    // ($sent_http_*) needs its own copy.
+    conn.ctx.sent_headers = conn.arena().dupe(u8, conn.wbuf[0..w.end]) catch conn.wbuf[0..w.end];
 }
 
 pub fn writeHeadTo(conn: *Conn, w: *std.Io.Writer, status: u16, o: HeadOpts) !void {

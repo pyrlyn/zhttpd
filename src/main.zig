@@ -235,7 +235,8 @@ fn applyGlobals(cfg: *config.Config, g: []const u8, diag: *Diag) !void {
         if (std.mem.eql(u8, d.name, "worker_processes") and d.args.len == 1) {
             cfg.worker_processes = if (std.mem.eql(u8, d.args[0], "auto")) os.ncpu() else try std.fmt.parseInt(u32, d.args[0], 10);
         } else if (std.mem.eql(u8, d.name, "pid") and d.args.len == 1) {
-            cfg.pid_path = if (std.mem.eql(u8, d.args[0], "off")) null else try cfg.arena.allocator().dupe(u8, d.args[0]);
+            // Relative to the prefix, like `pid` in the configuration file.
+            cfg.pid_path = if (std.mem.eql(u8, d.args[0], "off")) null else try z.conf.parser.fullName(cfg.arena.allocator(), cfg.prefix, d.args[0]);
         } else if (std.mem.eql(u8, d.name, "daemon") or std.mem.eql(u8, d.name, "master_process")) {
             // always foreground with a master process
         } else {

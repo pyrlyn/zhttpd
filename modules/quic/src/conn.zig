@@ -723,6 +723,9 @@ pub const Conn = struct {
         c.discard_handshake_pending = true;
         const target = @min(c.cfg().max_datagram, c.peer_params.max_udp_payload_size);
         if (target > c.mtu) c.mtu_probe = @intCast(target);
+        // A key-phase flip before the handshake finished already prepared one.
+        if (c.rx_next) |*k| k.deinit();
+        c.rx_next = null;
         c.rx_next = try c.spaces[2].rx.?.next();
         // Extra connection IDs for migration.
         while (c.activeLocalCids() < @min(max_local_cids, c.peer_params.active_connection_id_limit)) try c.issueCid();
@@ -1211,8 +1214,9 @@ pub const Conn = struct {
         s.peer_reset = code;
         s.recv.deinit(c.alloc);
         c.maybeWindowUpdate();
-        if (!s.released) c.cb().stream_reset(c.cb().ctx, s, code);
-        c.maybeFree(s);
+        // A release inside the callback already frees the stream; freeing it
+        // again here would put it on the free list twice.
+        if (s.released) c.maybeFree(s) else c.cb().stream_reset(c.cb().ctx, s, code);
     }
 
     fn onStopSending(c: *Conn, r: *wire.Reader) ProcError!void {

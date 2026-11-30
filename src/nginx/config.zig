@@ -82,6 +82,7 @@ const SetFlags = packed struct {
 
 const PendingListen = struct { addr: Addr, opts: ListenOpts, server: *Server };
 const PendingProxy = struct { conf: *LocConf, target: []const u8, d: *const Directive };
+const IfConf = struct { parent: *const LocConf, conf: *LocConf };
 
 const Builder = struct {
     a: std.mem.Allocator,
@@ -100,6 +101,7 @@ const Builder = struct {
     log_formats: std.ArrayList(*LogFormat) = .empty,
     pending_listens: std.ArrayList(PendingListen) = .empty,
     pending_proxies: std.ArrayList(PendingProxy) = .empty,
+    if_confs: std.ArrayList(IfConf) = .empty,
     warned: std.StringHashMapUnmanaged(void) = .empty,
     failed: bool = false,
     merge_flags: std.AutoHashMapUnmanaged(*LocConf, SetFlags) = .empty,
@@ -823,8 +825,14 @@ const Builder = struct {
                 if (needs_conf) {
                     const c = try b.child(lc);
                     c.try_files = lc.try_files;
-                    c.proxy = lc.proxy;
                     c.alias = lc.alias;
+                    // nginx checks these before the rewrite phase runs `if`, so the
+                    // `if` configuration must not drop them.
+                    c.internal = lc.internal;
+                    c.limit_except = lc.limit_except;
+                    c.unsupported_handler = lc.unsupported_handler;
+                    // proxy_pass/fastcgi_pass resolve after the whole http block.
+                    try b.if_confs.append(b.a, .{ .parent = lc, .conf = c });
                     try b.applySimple(c, d.block.?, inner_ctx, srv);
                     ifconf = c;
                 }
@@ -1077,6 +1085,9 @@ const Builder = struct {
             }
             const host = if (std.mem.endsWith(u8, hostport, ":80")) hostport[0 .. hostport.len - 3] else hostport;
             pp.conf.proxy = .{ .upstream = ups.?, .uri = uri, .host = host, .port = port };
+        }
+        for (b.if_confs.items) |ic| {
+            if (ic.conf.proxy == null) ic.conf.proxy = ic.parent.proxy;
         }
     }
 

@@ -15,10 +15,11 @@ const Drive = *const fn (*anyopaque) callconv(.c) void;
 extern "c" fn zhttp_h2_new(*tls.SSL, *anyopaque, Open, Drive, Drive, *const net.SockAddr, *const net.SockAddr) ?*anyopaque;
 extern "c" fn zhttp_h2_drive(*anyopaque) c_int;
 extern "c" fn zhttp_h2_free(*anyopaque) void;
+extern "c" fn zhttp_h2_streams(*anyopaque) c_uint;
 extern "c" fn zhttp_tx_attach(*tls.SSL) c_int;
 extern "c" fn zhttp_stream_read(*anyopaque, [*]u8, usize) isize;
 extern "c" fn zhttp_stream_write(*anyopaque, [*]const u8, usize) isize;
-extern "c" fn zhttp_stream_finish(*anyopaque) void;
+extern "c" fn zhttp_stream_finish(*anyopaque, c_int) void;
 extern "c" fn zhttp_stream_file(*anyopaque, c_int, u64, u64) isize;
 
 pub fn validate(cfg: *const config.Config) !void {
@@ -80,10 +81,10 @@ pub fn writeStream(stream: *anyopaque, protocol: u8, buf: []const u8) net.Io {
     const n = zhttp_stream_write(stream, buf.ptr, buf.len);
     return if (n >= 0) .{ .ok = @intCast(n) } else if (n == -1) .again else .{ .err = 0 };
 }
-pub fn finishStream(stream: *anyopaque, protocol: u8) void {
+pub fn finishStream(stream: *anyopaque, protocol: u8, complete: bool) void {
     if (!enabled) unreachable;
-    if (protocol == 3) return h3.finishStream(@ptrCast(@alignCast(stream)));
-    zhttp_stream_finish(stream);
+    if (protocol == 3) return h3.finishStream(@ptrCast(@alignCast(stream)), complete);
+    zhttp_stream_finish(stream, @intFromBool(complete));
 }
 pub fn sendFile(stream: *anyopaque, protocol: u8, fd: c_int, offset: u64, remaining: u64) net.Io {
     if (!enabled) unreachable;
@@ -108,10 +109,15 @@ pub fn startH2(cn: *Conn) bool {
 pub fn driveH2(cn: *Conn) void {
     if (!enabled) unreachable;
     const result = zhttp_h2_drive(cn.multiplex.?);
-    if (result == 0) cn.close() else if (result == 2) {
+    if (result == 0) return cn.close();
+    if (zhttp_h2_streams(cn.multiplex.?) != 0) {
+        // keepalive_timeout is for an idle connection (nginx); a slow upstream
+        // sends no frames, and each stream keeps its own request deadlines.
+        cn.deadline = 0;
+    } else if (result == 2 or cn.deadline == 0) {
         cn.deadline = cn.w.now_ms + cn.defaultServer().conf.keepalive_timeout_ms;
-        cn.w.post(cn);
     }
+    if (result == 2) cn.w.post(cn);
 }
 pub fn freeH2(cn: *Conn) void {
     if (enabled) if (cn.multiplex) |p| zhttp_h2_free(p);

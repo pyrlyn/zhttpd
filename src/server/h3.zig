@@ -140,7 +140,7 @@ pub fn waitMs(s: *Server) i32 {
 pub fn free(s: *Server) void {
     // Request Conns hold bridge pointers: close them before the transport.
     while (s.active) |st| {
-        if (st.cn) |cn| cn.close() else finish(st);
+        if (st.cn) |cn| cn.close() else finish(st, true);
     }
     s.h3.ep.closeAll(zh3.Error.no_error, "");
     s.h3.ep.flush();
@@ -196,10 +196,11 @@ fn recycle(st: *Stream) void {
     s.nfree += 1;
 }
 
-/// Ends the bridge: FIN after a submitted response, otherwise a reset.
-fn finish(st: *Stream) void {
+/// Ends the bridge: FIN after a complete response, otherwise a reset, so the
+/// client does not take a partial body as complete.
+fn finish(st: *Stream, complete: bool) void {
     if (st.req) |r| {
-        if (st.submitted) r.finish() else r.reset(zh3.Error.internal);
+        if (st.submitted and complete) r.finish() else r.reset(zh3.Error.internal);
         r.release();
         st.req = null;
     }
@@ -257,7 +258,7 @@ fn onAborted(_: ?*anyopaque, r: *Request, _: u64) void {
         return;
     };
     // Conn.close → finishStream releases the request.
-    if (st.cn) |cn| cn.close() else finish(st);
+    if (st.cn) |cn| cn.close() else finish(st, true);
 }
 
 // ---------------------------------------------------------------- request head
@@ -451,6 +452,6 @@ pub fn sendFile(st: *Stream, fd: c_int, offset: u64, remaining: u64) net.Io {
     }
 }
 
-pub fn finishStream(st: *Stream) void {
-    finish(st);
+pub fn finishStream(st: *Stream, complete: bool) void {
+    finish(st, complete);
 }

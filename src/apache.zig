@@ -200,12 +200,15 @@ fn server(b: *B, s: *C.Server, nodes: []Node, inherited: []Node, secure: *bool) 
     }
     // A location starts as a copy of the server settings, so routes and
     // <Location> sections are created last, whatever their place in the file.
-    for (nodes) |n| if (n.children) |children| {
+    // Apache merges <Directory> sections from the shortest path to the longest,
+    // so DocumentRoot rules win over "/" wherever they appear in the file.
+    for ([_]bool{ true, false }) |root_pass| for (nodes) |n| if (n.children) |children| {
         if (eq(n.name, "VirtualHost") or eq(n.name, "Location")) continue;
         if (!eq(n.name, "Directory")) return b.fail(n, "unsupported Apache section {s}", .{n.name});
         try b.arity(n, 1, 1);
         const path = try b.fullPath(b.cfg.prefix, n.args[0]);
         if (!eq(path, "/") and !std.mem.eql(u8, path, s.conf.root.literal())) return b.fail(n, "Directory currently supports / or DocumentRoot; use explicit supported access rules", .{});
+        if (eq(path, "/") != root_pass) continue;
         for (children) |child| try local(b, s.conf, child);
     };
     const lists = [_][]Node{ inherited, nodes };
@@ -217,7 +220,10 @@ fn server(b: *B, s: *C.Server, nodes: []Node, inherited: []Node, secure: *bool) 
             if (overridden) continue;
         }
         const loc = try b.location(s, n, n.args[0]);
-        if (eq(n.name, "ProxyPass")) try b.proxy(loc.conf, n, n.args[1]) else loc.conf.alias = try b.literal(try b.fullPath(b.cfg.prefix, n.args[1]));
+        if (eq(n.name, "ProxyPass")) try b.proxy(loc.conf, n, n.args[1]) else {
+            loc.conf.alias = try b.literal(try b.fullPath(b.cfg.prefix, n.args[1]));
+            loc.conf.alias_segments = true;
+        }
     };
     for (lists) |list| for (list) |n| if (eq(n.name, "Location")) {
         const children = n.children orelse continue;
@@ -294,4 +300,36 @@ test "Apache locations see later directives and reach virtual hosts" {
         if (eq(l.name, "/static")) try std.testing.expectEqualStrings("/srv/other", l.conf.alias.?.literal());
         if (eq(l.name, "/private")) try std.testing.expect(!l.conf.access[0].allow and l.conf.autoindex);
     }
+}
+
+test "Apache Alias maps whole path segments only" {
+    var d: http.diag.Diag = .{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    const cfg = try loadString(std.testing.allocator, "Listen 127.0.0.1:8080\nDocumentRoot /srv/www\nAlias /data /srv/data\n", .{ .server_root = "/srv" }, &d);
+    defer destroy(std.testing.allocator, cfg);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var req: http.request.Request = .{};
+    const srv = cfg.servers[0];
+    const cases = [_][2][]const u8{
+        .{ "/data", "/srv/data" },
+        .{ "/data/db.sql", "/srv/data/db.sql" },
+        .{ "/data-backup/db.sql", "/srv/www/data-backup/db.sql" },
+    };
+    for (cases) |c| {
+        const loc = http.server.router.findLocation(srv.locations, c[0]).loc.?;
+        var ctx: http.server.vars.Ctx = .{ .srv = srv, .conf = loc.conf, .cfg = cfg, .req = &req, .loc = loc };
+        try std.testing.expectEqualStrings(c[1], try http.server.vars.mapUri(arena.allocator(), &ctx, c[0], 0));
+    }
+}
+
+test "Apache DocumentRoot <Directory> rules win over / in any order" {
+    var d: http.diag.Diag = .{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    const text = "Listen 127.0.0.1:8080\nDocumentRoot /srv/www\n" ++
+        "<Directory /srv/www>\nRequire ip 10.0.0.1\n</Directory>\n<Directory />\nRequire all granted\n</Directory>\n";
+    const cfg = try loadString(std.testing.allocator, text, .{ .server_root = "/srv" }, &d);
+    defer destroy(std.testing.allocator, cfg);
+    const access = cfg.servers[0].conf.access;
+    try std.testing.expect(access.len == 2 and access[0].allow and !access[1].allow);
 }

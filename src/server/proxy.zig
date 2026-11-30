@@ -29,7 +29,8 @@ pub const Upstream = struct {
     fd: c_int = -1,
     phase: Phase = .idle,
     writable: bool = false,
-    tries: u8 = 0,
+    // Counts up to the upstream's address count, which the configuration does not bound.
+    tries: usize = 0,
     first_addr: usize = 0,
     addr: Addr = .{},
     req_head: []const u8 = "",
@@ -290,6 +291,7 @@ pub fn drive(conn: *Conn) bool {
             }
             if (up.finished) {
                 release(conn);
+                conn.response_complete = true;
                 conn.finishRequest();
                 return conn.state != .closed;
             }

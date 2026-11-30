@@ -73,6 +73,9 @@ pub const LocConf = struct {
     idempotency: bool = false,
     root: Expr,
     alias: ?Expr = null,
+    // Apache's Alias maps only whole path segments: `Alias /data` covers /data/x
+    // but not /data-backup, which keeps the location's other rules and its root.
+    alias_segments: bool = false,
     index: []Expr,
     try_files: ?[]Expr = null,
     error_pages: []ErrorPage = &.{},

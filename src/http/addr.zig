@@ -179,6 +179,9 @@ pub const Cidr = struct {
             fam = .v4;
         }
         if (fam != c.addr.family) return false;
+        // Rules that can never match an IP client (`allow unix:`) use an
+        // out-of-range prefix; comparing it would read past the address.
+        if (c.bits > ip.len * 8) return false;
         var bits: usize = c.bits;
         var i: usize = 0;
         while (bits >= 8) : (i += 1) {
@@ -206,4 +209,9 @@ test "addr parsing" {
     a.ip = parseIp6("::1").?;
     var buf: [64]u8 = undefined;
     try t.expectEqualStrings("::1", a.formatIp(&buf));
+}
+
+test "a never-matching rule does not read past the address" {
+    const unix_rule: Cidr = .{ .addr = .{}, .bits = 255 };
+    try std.testing.expect(!unix_rule.contains(.{}));
 }
