@@ -91,8 +91,9 @@ pub fn selectServer(listen: *const config.Listen, local: Addr, host_raw: ?[]cons
     var best_trail_len: usize = 0;
     var seen: [64]usize = undefined;
     var nseen: usize = 0;
+    const owned = listen.ownsAddress(local);
     for (listen.entries) |e| {
-        if (!(e.addr.isWildcard() or e.addr.sameHost(local))) continue;
+        if (!config.Listen.applies(e, local, owned)) continue;
         const s = e.server;
         // a server with several listen lines appears several times; check it once
         var dup = false;
@@ -124,7 +125,7 @@ pub fn selectServer(listen: *const config.Listen, local: Addr, host_raw: ?[]cons
     if (best_lead) |s| return s;
     if (best_trail) |s| return s;
     for (listen.entries) |e| {
-        if (!(e.addr.isWildcard() or e.addr.sameHost(local))) continue;
+        if (!config.Listen.applies(e, local, owned)) continue;
         for (e.server.names) |n| {
             if (n != .re) continue;
             var c: Regex.Captures = .{};

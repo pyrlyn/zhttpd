@@ -647,7 +647,7 @@ fn applyAcme(p: *Toml, cfg: *C.Config, certificates: []const http.acme.Settings,
         if (!listener.opts.ssl) continue;
         for (listener.entries) |entry| {
             const srv = entry.server;
-            if (srv.tls.acme_certificates.len > 0) continue;
+            if (entry.plain or srv.tls.acme_certificates.len > 0) continue;
             var selected: std.ArrayList(usize) = .empty;
             for (certificates, 0..) |ac, index| {
                 var intersects = mode == .self;

@@ -1125,7 +1125,20 @@ const Builder = struct {
                     }
                 }
             }
-            try es.append(b.a, .{ .addr = p.addr, .server = p.server, .default = p.opts.default_server });
+            try es.append(b.a, .{ .addr = p.addr, .server = p.server, .default = p.opts.default_server, .plain = !p.opts.ssl });
+        }
+        for (socks.items, entries.items) |s, *es| {
+            // `ssl` belongs to an address: one `listen ... ssl` covers every
+            // server on it, and other addresses of the socket stay plain.
+            for (es.items) |*e| {
+                if (!s.opts.ssl) {
+                    e.plain = false;
+                    continue;
+                }
+                for (es.items) |f| {
+                    if (f.addr.eql(e.addr) and !f.plain) e.plain = false;
+                }
+            }
         }
         for (socks.items, 0..) |*s, i| s.entries = try entries.items[i].toOwnedSlice(b.a);
         b.cfg.listens = try socks.toOwnedSlice(b.a);
@@ -1336,6 +1349,31 @@ test "config errors are nginx-like" {
     defer diag.deinit();
     try t.expectError(error.ConfigFailed, loadString(t.allocator, "foo bar;", .{ .prefix = "/p", .conf_prefix = "/p", .strict = true }, &diag));
     try t.expect(diag.has("unknown directive \"foo\" in test.conf:1"));
+}
+
+test "a wildcard socket keeps each address's ssl and servers" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try loadString(t.allocator,
+        \\events {}
+        \\http {
+        \\  server { listen 8080; server_name plain; }
+        \\  server { listen 127.0.0.1:8080 ssl; server_name secure; }
+        \\  server { listen 127.0.0.1:8080; server_name secure-too; }
+        \\}
+    , .{ .prefix = "/tmp/", .conf_prefix = "/tmp/" }, &diag);
+    defer destroy(t.allocator, cfg);
+    try t.expectEqual(@as(usize, 1), cfg.listens.len);
+    const l = &cfg.listens[0];
+    const loopback = addr_mod.parseHostPort("127.0.0.1:8080", 0).?.addr;
+    const other = addr_mod.parseHostPort("10.0.0.1:8080", 0).?.addr;
+    try t.expect(l.sslFor(loopback));
+    try t.expect(!l.sslFor(other));
+    try t.expectEqual(cfg.servers[1], l.defaultFor(loopback));
+    try t.expectEqual(cfg.servers[0], l.defaultFor(other));
+    // One `listen ... ssl` covers every server on that address.
+    for (l.entries) |e| try t.expectEqual(e.addr.isWildcard(), e.plain);
 }
 
 test "HTTP protocol inheritance and TCP/QUIC socket separation" {

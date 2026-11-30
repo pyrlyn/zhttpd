@@ -391,6 +391,10 @@ pub const Conn = struct {
     // connection IDs
     odcid: Cid = .{},
     odcid_registered: bool = false,
+    /// The SCID of our Retry: the client's later Initials are sent to it
+    /// until it learns our own CID, so it routes like the original DCID.
+    retry_cid: Cid = .{},
+    retry_registered: bool = false,
     local_cids: [max_local_cids]LocalCid = @splat(.{}),
     local_seq: u64 = 0,
     peer_cids: [max_peer_cids]PeerCid = @splat(.{}),
@@ -401,6 +405,13 @@ pub const Conn = struct {
     peer_cid: usize = 0,
     peer_retire_prior: u64 = 0,
     rx_dcid: [cid_len]u8 = undefined,
+    /// DCID of the packet whose frames are being processed; a peer may not
+    /// retire the connection ID it is using (RFC 9000 §19.16).
+    pkt_dcid: []const u8 = &.{},
+    /// Whether we sent, under the current keys, an ACK for a packet of the
+    /// current receive phase: the peer must see one before it updates keys
+    /// again (RFC 9001 §6.2).
+    phase_acked: bool = false,
     // path
     peer: Addr,
     local: Addr,
@@ -410,6 +421,9 @@ pub const Conn = struct {
     challenge: ?[8]u8 = null,
     challenge_pending: bool = false,
     challenge_deadline: u64 = 0,
+    /// A lost PATH_CHALLENGE would otherwise fail the path at the deadline
+    /// (RFC 9000 §8.2.1), so it goes out again every PTO until then.
+    challenge_resend: u64 = 0,
     prev_peer: ?Addr = null,
     response: ?[8]u8 = null,
     mtu: usize = packet.min_initial_size,
@@ -572,8 +586,14 @@ pub const Conn = struct {
             if (l.active) c.ep.unregisterCid(&l.cid);
             l.active = false;
         }
+        c.unregisterOdcids();
+    }
+
+    fn unregisterOdcids(c: *Conn) void {
         if (c.odcid_registered) c.ep.unregisterOdcid(c.odcid.slice());
         c.odcid_registered = false;
+        if (c.retry_registered) c.ep.unregisterOdcid(c.retry_cid.slice());
+        c.retry_registered = false;
     }
 
     fn issueCid(c: *Conn) !void {
@@ -863,8 +883,8 @@ pub const Conn = struct {
             return;
         }
         if (un.pn < sp.recv_floor or sp.recv_pns.contains(un.pn)) return;
-        if (phase_change) c.commitKeyUpdate(un.pn) catch {
-            c.closeWith(.internal, 0);
+        if (phase_change) c.commitKeyUpdate(un.pn) catch |e| {
+            c.closeWith(if (e == error.KeyUpdate) .key_update else .internal, 0);
             return;
         };
         if (lvl == .handshake and !c.validated) c.validated = true;
@@ -879,7 +899,10 @@ pub const Conn = struct {
         c.idle_deadline = c.now() + c.idleTimeout();
         c.sent_since_rx = false;
 
-        const eliciting = c.processFrames(lvl, body) catch |e| switch (e) {
+        c.pkt_dcid = hdr.dcid;
+        const frames = c.processFrames(lvl, body);
+        c.pkt_dcid = &.{};
+        const eliciting = frames catch |e| switch (e) {
             error.Drop => return,
             error.Close, error.OutOfMemory => {
                 if (e == error.OutOfMemory) c.closeWith(.internal, 0);
@@ -919,6 +942,10 @@ pub const Conn = struct {
     }
 
     fn commitKeyUpdate(c: *Conn, pn: u64) !void {
+        // Only a peer-initiated update needs the check; one that answers ours
+        // arrives while our send phase is already ahead.
+        if (c.tx_phase == c.key_phase and !c.phase_acked) return error.KeyUpdate;
+        c.phase_acked = false;
         if (c.rx_prev) |*k| k.deinit();
         c.rx_prev = c.spaces[2].rx;
         c.spaces[2].rx = c.rx_next;
@@ -962,10 +989,7 @@ pub const Conn = struct {
         sp.* = .{ .discarded = true };
         c.pto_count = 0;
         c.releaseLog();
-        if (lvl == .handshake and c.odcid_registered) {
-            c.ep.unregisterOdcid(c.odcid.slice());
-            c.odcid_registered = false;
-        }
+        if (lvl == .handshake) c.unregisterOdcids();
     }
 
     fn onPeerAddressChange(c: *Conn, peer: Addr, local: Addr, cid_changed: bool) void {
@@ -988,7 +1012,9 @@ pub const Conn = struct {
         tls.random(&ch);
         c.challenge = ch;
         c.challenge_pending = true;
-        c.challenge_deadline = c.now() + 3 * c.rtt.pto(c.peer_params.max_ack_delay_ms * 1000);
+        const pto = c.rtt.pto(c.peer_params.max_ack_delay_ms * 1000);
+        c.challenge_deadline = c.now() + 3 * pto;
+        c.challenge_resend = c.now() + pto;
         c.markDirty();
     }
 
@@ -1303,6 +1329,7 @@ pub const Conn = struct {
         const seq = r.varint() catch return c.fail(.frame_encoding, 0x19);
         if (seq >= c.local_seq) return c.fail(.protocol_violation, 0x19);
         for (&c.local_cids) |*l| if (l.active and l.seq == seq) {
+            if (std.mem.eql(u8, &l.cid, c.pkt_dcid)) return c.fail(.protocol_violation, 0x19);
             c.ep.unregisterCid(&l.cid);
             l.active = false;
             c.issueCid() catch return error.OutOfMemory;
@@ -1725,7 +1752,7 @@ pub const Conn = struct {
         const sp = &c.spaces[2];
         // An ACK that cannot be sent yet must not keep the timer in the past.
         if (sp.ack_deadline != 0 and !sp.recv_pns.isEmpty() and !c.amplificationBlocked()) d = @min(d, sp.ack_deadline);
-        if (c.challenge != null) d = @min(d, c.challenge_deadline);
+        if (c.challenge != null) d = @min(d, c.challenge_deadline, c.challenge_resend);
         if (c.drain_close != null and c.drain_after > c.now()) d = @min(d, c.drain_after);
         return d;
     }
@@ -1768,6 +1795,10 @@ pub const Conn = struct {
                 c.notifyClosed();
                 return false;
             }
+        } else if (c.challenge != null and t >= c.challenge_resend) {
+            c.challenge_pending = true;
+            c.challenge_resend = t + c.rtt.pto(c.peer_params.max_ack_delay_ms * 1000);
+            c.markDirty();
         }
         const lt = c.lossTimer();
         if (lt != 0 and t >= lt) c.onLossTimeout();
@@ -2007,6 +2038,7 @@ pub const Conn = struct {
             prev_start = r.start;
         }
         sp.ackSettled();
+        if (lvl == .app and c.tx_phase == c.key_phase and largest >= c.phase_start_pn) c.phase_acked = true;
         c.logFrame(.{ .kind = .ack, .id = largest, .offset = @intFromEnum(lvl) });
         return true;
     }

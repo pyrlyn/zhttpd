@@ -298,6 +298,7 @@ pub fn validateConfig(gpa: std.mem.Allocator, cfg: *const config.Config, diag: *
     for (cfg.listens) |listener| {
         if (!listener.opts.ssl) continue;
         for (listener.entries) |entry| {
+            if (entry.plain) continue;
             const srv = entry.server;
             if (srv.tls.acme_certificates.len == 0) {
                 const ctx = try makeContext(gpa, &srv.tls, srv, diag, listener.opts.quic);
@@ -527,7 +528,7 @@ pub fn buildSni(gpa: std.mem.Allocator, cfg: *const config.Config, listen: *cons
         gpa.destroy(tbl);
     }
     for (listen.entries) |e| {
-        if (ctxs[e.server.index] != null) continue;
+        if (e.plain or ctxs[e.server.index] != null) continue;
         const indices = e.server.tls.acme_certificates;
         const first = if (indices.len > 0) managedSettings(e.server.tls, cfg.acme[indices[0]]) else e.server.tls;
         const ctx = try makeContext(gpa, &first, e.server, diag, listen.opts.quic);
@@ -543,6 +544,12 @@ pub fn buildSni(gpa: std.mem.Allocator, cfg: *const config.Config, listen: *cons
     }
     const def = listen.defaultFor(listen.addr);
     default_ctx = ctxs[def.index];
+    // The wildcard's own servers may be plain; the SNI callback still picks
+    // the context of the address the client reached.
+    if (default_ctx == null) for (ctxs) |ctx| if (ctx != null) {
+        default_ctx = ctx;
+        break;
+    };
     tbl.* = .{ .listen = listen, .ctxs = ctxs, .default_ctx = default_ctx.?, .certificates = cfg.acme, .managed = try managed.toOwnedSlice(gpa) };
     for (ctxs) |maybe| {
         const ctx = maybe orelse continue;
@@ -558,7 +565,8 @@ pub fn buildSni(gpa: std.mem.Allocator, cfg: *const config.Config, listen: *cons
     return tbl;
 }
 
-/// Release a table that was never handed to a worker (failed reload).
+/// Release this process's copy of a table: after a failed reload, or in the
+/// master once a newer generation replaced it (forked workers keep their own).
 pub fn freeSni(gpa: std.mem.Allocator, tbl: *SniTable) void {
     for (tbl.managed) |item| if (tbl.ctxs[item.server.index] != item.ctx) SSL_CTX_free(item.ctx);
     for (tbl.ctxs) |ctx| if (ctx) |value| SSL_CTX_free(value);

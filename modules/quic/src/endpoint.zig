@@ -199,6 +199,16 @@ pub const Endpoint = struct {
             return null;
         };
         c.odcid_registered = true;
+        if (retry_scid) |r| {
+            // Without it each further Initial (a split ClientHello, a
+            // retransmission) would start yet another connection.
+            c.retry_cid = packet.Cid.init(r);
+            ep.odcids.put(ep.alloc, c.retry_cid.slice(), c) catch {
+                c.destroy();
+                return null;
+            };
+            c.retry_registered = true;
+        }
         ep.nconns += 1;
         return c;
     }

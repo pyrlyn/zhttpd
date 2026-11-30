@@ -409,6 +409,16 @@ async def h3_exchange(port):
             client._quic.send_stream_data(sid, encode_uint_var(0x21) + b'ignored', end_stream=True)
             status, body = await asyncio.wait_for(client.request('/'), 5)
             assert status == 200 and body == b'HTTP/3.0 https 127.0.0.1'
+        # Unknown control frames are ignored at any size (RFC 9114 9), even
+        # when they arrive in pieces.
+        grease = encode_frame(0x21, b'x' * 20000)
+        control = client.http._local_control_stream_id
+        client._quic.send_stream_data(control, grease[:7000])
+        client.transmit()
+        await asyncio.sleep(.05)
+        client._quic.send_stream_data(control, grease[7000:])
+        status, body = await asyncio.wait_for(client.request('/'), 5)
+        assert status == 200 and body == b'HTTP/3.0 https 127.0.0.1'
         # A GOAWAY initiates graceful transport shutdown after the response has
         # drained. Quinn/h3 clients wait for CONNECTION_CLOSE, not just GOAWAY.
         future = client.request('/large')
@@ -631,6 +641,12 @@ async def h3_migration(port):
             assert status == 200 and body == LARGE
             status, body = await asyncio.wait_for(client.request('/peer'), 5)
             assert status == 200 and body == f'127.0.0.1 {second} 127.0.0.1'.encode(), body
+            # Each client key update follows an exchange that acknowledged the
+            # previous one, so none of them is a premature second update.
+            for _ in range(3):
+                client._quic.request_key_update()
+                status, body = await asyncio.wait_for(client.request('/peer'), 5)
+                assert status == 200, status
     finally:
         for transport in paths:
             transport.close()
@@ -756,8 +772,20 @@ http {{
             async def parallel():
                 await asyncio.gather(h3_exchange(port), h3_exchange(port))
             asyncio.run(parallel())
-            proc.send_signal(signal.SIGHUP)
-            time.sleep(.2)
+            assert (temp / 'server.pid').read_text().strip() == str(proc.pid)
+            # Each reload frees the master's previous generation (configuration,
+            # SNI tables, SSL_CTX); the second frees one that was itself reloaded.
+            # A changed `pid` moves the file, like nginx.
+            for pid_name in ('reloaded.pid', 'server.pid'):
+                other = temp / ('server.pid' if pid_name == 'reloaded.pid' else 'reloaded.pid')
+                cfg.write_text(config_text.replace('server.pid', pid_name))
+                proc.send_signal(signal.SIGHUP)
+                for _ in range(100):
+                    if (temp / pid_name).exists() and not other.exists():
+                        break
+                    time.sleep(.05)
+                assert (temp / pid_name).read_text().strip() == str(proc.pid)
+                assert not other.exists(), f'{other.name} kept after the pid path changed'
             h1_exchange(port)
             h1_exchange(port, "h1.local", offer_h2=True)
             h2_exchange(port)
@@ -770,6 +798,7 @@ http {{
             proc.send_signal(signal.SIGQUIT)
             proc.wait(timeout=10)
             assert proc.returncode == 0
+            assert not (temp / 'server.pid').exists(), 'pid file kept after shutdown'
             print('PASS: HTTP/1.1, HTTP/2, HTTP/3, multiplexing, uploads, static/HEAD, proxy, limits, ACL, vhosts, reuse, loss/reordering/duplicates, migration, reload, shutdown')
         except BaseException:
             log.flush(); log.seek(0); print(log.read())
