@@ -119,6 +119,9 @@ pub const Conn = struct {
     close_after: bool align(8) = false,
     keep_alive: bool align(8) = false,
     drop: bool align(8) = false, // `return 444`
+    // HTTP/2 and HTTP/3 end a stream whose response was cut short with a reset,
+    // so the client does not take a partial body as complete.
+    response_complete: bool align(8) = false,
 
     // request
     req: *Request = undefined,
@@ -514,6 +517,7 @@ pub const Conn = struct {
         conn.fba = .init(conn.arena_mem);
         conn.close_after = false;
         conn.drop = false;
+        conn.response_complete = false;
         conn.nsegs = 0;
         conn.seg_i = 0;
         conn.file_fd = -1;
@@ -615,6 +619,7 @@ pub const Conn = struct {
                         const take: usize = @intCast(@min(avail.len, conn.body_left));
                         if (!conn.storeBody(avail[0..take])) return true;
                         conn.body_pos += take;
+                        conn.ctx.request_length += take;
                         conn.body_left -= take;
                         done = conn.body_left == 0;
                     },
@@ -625,11 +630,11 @@ pub const Conn = struct {
                         };
                         if (!conn.storeBody(avail[0..r.produced])) return true;
                         conn.body_pos += r.consumed;
+                        conn.ctx.request_length += r.consumed;
                         done = conn.chunk.isDone();
                     },
                     .none => done = true,
                 }
-                conn.ctx.request_length = conn.body_pos;
                 if (done) {
                     conn.bodyDone();
                     return true;
@@ -681,7 +686,8 @@ pub const Conn = struct {
         conn.nsegs = 0;
         conn.seg_i = 0;
         conn.closeFile();
-        conn.fba = .init(conn.arena_mem);
+        // The arena is not reset: a rewritten URI, `set` values and regex
+        // subjects still live in it and the error response reads them.
         conn.ctx.error_page_done = false;
         handler.finalize(conn, status);
         conn.bodyDone();
@@ -694,6 +700,7 @@ pub const Conn = struct {
         }
         switch (conn.flush()) {
             .done => {
+                conn.response_complete = true;
                 conn.finishRequest();
                 return conn.state != .closed;
             },
@@ -823,7 +830,7 @@ pub const Conn = struct {
             conn.tls_write_buf = null;
         };
         if (multiplex.enabled) if (conn.transport_stream) |stream| {
-            multiplex.finishStream(stream, conn.stream_protocol);
+            multiplex.finishStream(stream, conn.stream_protocol, conn.response_complete);
             conn.transport_stream = null;
         };
         if (conn.fd >= 0) net.close(conn.fd);

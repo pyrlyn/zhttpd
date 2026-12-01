@@ -47,6 +47,10 @@ struct stream {
     int64_t id;
     void *request;
     int started, request_end, chunked, eof, submitted, closed, read_fin, write_fin;
+    /* The response was cut short: never let a buffered head go out with END_STREAM. */
+    int aborted;
+    /* End of the joined Cookie line in `headers`, 0 before the first cookie. */
+    size_t cookie_end;
     char *headers;
     size_t headers_len, header_count, headers_cap;
     uint8_t *input, *output;
@@ -229,9 +233,20 @@ static int header(stream *p, const uint8_t *name, size_t nn, const uint8_t *valu
         if (!larger) return -1;
         p->headers = larger; p->headers_cap = HEAD_CAP;
     }
+    int cookie = eq_literal(name, nn, "cookie");
+    if (cookie && p->cookie_end) {
+        /* RFC 9113 8.2.3: clients split cookies into fields; HTTP/1.1 allows
+         * one Cookie line, so append "; value" to the first one. */
+        char *at = p->headers + p->cookie_end;
+        memmove(at + 2 + vn, at, p->headers_len - p->cookie_end);
+        memcpy(at, "; ", 2); memcpy(at + 2, value, vn);
+        p->cookie_end += 2 + vn; p->headers_len += 2 + vn;
+        return 0;
+    }
     memcpy(p->headers + p->headers_len, name, nn); p->headers_len += nn;
     memcpy(p->headers + p->headers_len, ": ", 2); p->headers_len += 2;
     memcpy(p->headers + p->headers_len, value, vn); p->headers_len += vn;
+    if (cookie) p->cookie_end = p->headers_len;
     memcpy(p->headers + p->headers_len, "\r\n", 2); p->headers_len += 2;
     return 0;
 }
@@ -318,15 +333,20 @@ void zhttp_stream_commit(void *ptr, size_t n) {
     stream *p = ptr;
     p->output_len += n; p->owner->activity = 1;
 }
-void zhttp_stream_finish(void *ptr) {
+void zhttp_stream_finish(void *ptr, int complete) {
     stream *p = ptr;
+    /* A response cut short (upstream truncation, timeout, write error) must not
+     * end with END_STREAM, or the client takes the partial body as complete. */
+    int reset = !complete && p->submitted;
+    if (!complete) p->aborted = 1;
     if (p->file_active) {
         /* Timeout/cancellation can close the application's descriptor while
          * a DATA frame is deferred. Never read it after ownership returns. */
-        if (p->file_left && !p->closed && p->owner->h2)
-            nghttp2_submit_rst_stream(p->owner->h2, 0, (int32_t)p->id, NGHTTP2_INTERNAL_ERROR);
+        if (p->file_left) reset = 1;
         p->file_active = 0; p->file_fd = -1;
     }
+    if (reset && !p->closed && p->owner->h2)
+        nghttp2_submit_rst_stream(p->owner->h2, 0, (int32_t)p->id, NGHTTP2_INTERNAL_ERROR);
     unmap_file(p);
     p->request = NULL; p->eof = 1; p->owner->activity = 1;
 }
@@ -463,6 +483,7 @@ static int pump_backend(stream *p) {
         }
         p->credit = 0;
     }
+    if (p->aborted && !p->submitted) return -1;
     if (!p->submitted && response_headers(p)) return -1;
     if (p->eof && !p->submitted) return -1;
     if (p->submitted) nghttp2_session_resume_data(p->owner->h2, (int32_t)p->id);
@@ -697,3 +718,4 @@ static void free_session(session *s) {
     }
 }
 void zhttp_h2_free(void *ptr) { if (ptr) free_session(ptr); }
+unsigned zhttp_h2_streams(void *ptr) { return ((session *)ptr)->nstreams; }

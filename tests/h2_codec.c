@@ -136,7 +136,7 @@ static void h2_file_lifetime(void) {
     size_t n = (size_t)h2_read(s.h2, 1, NULL, H2_OUTPUT_CAP, &flags, &source, &s);
     assert(h2_send_data(s.h2, &frame, head, n, &source, &s) == NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE);
     assert(p->file_sent == 0 && s.h2_output_len == 0);
-    zhttp_stream_finish(p);
+    zhttp_stream_finish(p, 0); /* cancelled, not completed */
     assert(!p->file_active && p->file_fd == -1);
     fclose(file);
     assert(h2_send_data(s.h2, &frame, head, n, &source, &s) == NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE);

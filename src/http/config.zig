@@ -73,6 +73,9 @@ pub const LocConf = struct {
     idempotency: bool = false,
     root: Expr,
     alias: ?Expr = null,
+    // Apache's Alias maps only whole path segments: `Alias /data` covers /data/x
+    // but not /data-backup, which keeps the location's other rules and its root.
+    alias_segments: bool = false,
     index: []Expr,
     try_files: ?[]Expr = null,
     error_pages: []ErrorPage = &.{},
@@ -195,12 +198,41 @@ pub const Listen = struct {
     /// Servers reachable through this socket with the address they asked for
     /// (a wildcard socket also serves servers listening on a concrete IP of the same port).
     entries: []Entry,
-    pub const Entry = struct { addr: Addr, server: *Server, default: bool };
+    pub const Entry = struct {
+        addr: Addr,
+        server: *Server,
+        default: bool,
+        /// The entry's address has no `ssl` although the socket has, because a
+        /// wildcard socket took over a concrete `listen ... ssl` of its port.
+        plain: bool = false,
+    };
+
+    /// Like nginx, a local address with a `listen` of its own is served only by
+    /// its servers; the wildcard's servers get the remaining addresses.
+    pub fn ownsAddress(l: *const Listen, local: Addr) bool {
+        if (!l.addr.isWildcard()) return true;
+        for (l.entries) |e| if (!e.addr.isWildcard() and e.addr.sameHost(local)) return true;
+        return false;
+    }
+
+    /// `owned` is `ownsAddress(local)`, computed once per lookup.
+    pub fn applies(e: Entry, local: Addr, owned: bool) bool {
+        return if (e.addr.isWildcard()) !owned else e.addr.sameHost(local);
+    }
+
+    /// Connections take the `ssl` of their local address, not the socket's.
+    pub fn sslFor(l: *const Listen, local: Addr) bool {
+        if (!l.opts.ssl) return false;
+        const owned = l.ownsAddress(local);
+        for (l.entries) |e| if (applies(e, local, owned)) return !e.plain;
+        return true;
+    }
 
     pub fn defaultFor(l: *const Listen, local: Addr) *Server {
+        const owned = l.ownsAddress(local);
         var first: ?*Server = null;
         for (l.entries) |e| {
-            if (!(e.addr.isWildcard() or e.addr.sameHost(local))) continue;
+            if (!applies(e, local, owned)) continue;
             if (e.default) return e.server;
             if (first == null) first = e.server;
         }

@@ -17,6 +17,17 @@ openssl = os.environ.get('OPENSSL_CLI', os.environ.get('OPENSSL_BIN', 'openssl')
 seen_workers = set()
 
 
+def other_local_address():
+    """A non-loopback local IPv4 address, or None. A UDP connect sends nothing."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('192.0.2.1', 9))
+            addr = s.getsockname()[0]
+    except OSError:
+        return None
+    return None if addr.startswith('127.') or addr == '0.0.0.0' else addr
+
+
 def context(version, cipher='ECDHE-ECDSA-AES128-GCM-SHA256'):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
@@ -133,6 +144,8 @@ http {{
 
     # A wildcard listener shares its socket with address-specific ones: the
     # certificate and ssl_reject_handshake follow the address the client reached.
+    # Like nginx, an address with its own listen serves only its own servers,
+    # so an unknown name there gets that address's default certificate.
     self_signed('wild.local', root / 'wild-key.pem', root / 'wild.pem')
     conf.write_text(f'''
 worker_processes 1;
@@ -166,11 +179,14 @@ http {{
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        for name, expected in (('allowed.local', 'cert.pem'), ('wild.local', 'wild.pem')):
-            with socket.create_connection(('127.0.0.1', port), timeout=3) as raw:
+        cases = [('127.0.0.1', 'allowed.local', 'cert.pem'), ('127.0.0.1', 'wild.local', 'cert.pem')]
+        if other := other_local_address():
+            cases.append((other, 'wild.local', 'wild.pem'))
+        for host, name, expected in cases:
+            with socket.create_connection((host, port), timeout=3) as raw:
                 with ctx.wrap_socket(raw, server_hostname=name) as client:
                     served = ssl.DER_cert_to_PEM_cert(client.getpeercert(True))
-                    assert served == (root / expected).read_text(), f'{name}: wrong certificate'
+                    assert served == (root / expected).read_text(), f'{name} via {host}: wrong certificate'
         try:
             with socket.create_connection(('127.0.0.1', port), timeout=3) as raw:
                 ctx.wrap_socket(raw, server_hostname='rejected.local').close()

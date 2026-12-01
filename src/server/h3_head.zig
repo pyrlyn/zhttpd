@@ -134,8 +134,25 @@ pub fn emit(r: anytype, authority: []const u8, chunked: bool, content_length: ?[
         put(out, &n, cl);
         put(out, &n, "\r\n");
     }
+    var cookie_done = false;
     for (r.headers()) |f| {
         if (eqlAny(f.name, &.{ "host", "te", "content-length", "expect" })) continue;
+        if (eqlAny(f.name, &.{"cookie"})) {
+            // RFC 9114 4.2.1: clients split cookies into fields; HTTP/1.1 allows
+            // one Cookie line, so join them at the first one. Each "; " costs
+            // less than the name and separators `plan` counted for its field.
+            if (cookie_done) continue;
+            cookie_done = true;
+            put(out, &n, "cookie: ");
+            var first = true;
+            for (r.headers()) |c| if (eqlAny(c.name, &.{"cookie"})) {
+                if (!first) put(out, &n, "; ");
+                put(out, &n, c.value);
+                first = false;
+            };
+            put(out, &n, "\r\n");
+            continue;
+        }
         put(out, &n, f.name);
         put(out, &n, ": ");
         put(out, &n, f.value);
@@ -340,6 +357,21 @@ test "request: simple GET becomes a close-delimited HTTP/1.1 head" {
     try t.expectEqualStrings("example.com", req.host.?);
     try t.expect(!req.keep_alive);
     try t.expectEqualStrings("t", req.header("User-Agent").?);
+}
+
+test "request: split cookie fields become one Cookie line" {
+    var out: [512]u8 = undefined;
+    var pb: [256]u8 = undefined;
+    var req: request.Request = .{};
+    const r: FakeRequest = .{ .fields = &.{
+        .{ .name = "cookie", .value = "a=1" },
+        .{ .name = "accept", .value = "*/*" },
+        .{ .name = "cookie", .value = "session=xyz" },
+    } };
+    _ = try roundTrip(&r, &out, &req, &pb);
+    try t.expectEqualStrings("a=1; session=xyz", req.header("cookie").?);
+    // Host, Connection, cookie and accept: no second Cookie line.
+    try t.expectEqual(@as(usize, 4), req.nheaders);
 }
 
 test "request: body framing follows content-length and stream end" {

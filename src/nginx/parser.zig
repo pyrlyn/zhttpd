@@ -142,6 +142,12 @@ pub const Lexer = struct {
         while (l.pos < l.src.len) {
             const ch = l.src[l.pos];
             if (in_var_brace) {
+                // Like nginx, whitespace and ";" end the word even inside "${":
+                // an unclosed brace must not swallow (and miscount) later lines.
+                switch (ch) {
+                    ' ', '\t', '\r', '\n', ';' => break,
+                    else => {},
+                }
                 try out.append(l.alloc, ch);
                 l.pos += 1;
                 if (ch == '}') in_var_brace = false;
@@ -383,6 +389,15 @@ test "lexer: quotes, escapes, comments, variables" {
     try tst.expectEqualStrings("($request_uri", http[3].args[0]);
     try tst.expectEqualStrings("^/a{2,3}", http[3].args[2]);
     try tst.expectEqualStrings(")", http[3].args[3]);
+}
+
+test "lexer: an unclosed ${ ends at whitespace" {
+    var ast = try parseOk("a ${x;\nb c;\n");
+    defer ast.deinit();
+    try tst.expectEqual(@as(usize, 2), ast.root.len);
+    try tst.expectEqualStrings("${x", ast.root[0].args[0]);
+    try tst.expectEqualStrings("b", ast.root[1].name);
+    try tst.expectEqual(@as(u32, 2), ast.root[1].line);
 }
 
 test "lexer errors carry file:line" {

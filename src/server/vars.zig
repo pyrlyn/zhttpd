@@ -175,7 +175,7 @@ pub fn appendVar(a: std.mem.Allocator, c: *Ctx, v: expr.Var, out: *std.ArrayList
 pub fn mapUri(a: std.mem.Allocator, c: *Ctx, uri: []const u8, depth: u8) Error![:0]u8 {
     if (depth > 8) return a.dupeSentinel(u8, "", 0); // `root $document_root`
     const lc = c.conf;
-    if (lc.alias) |al| {
+    if (lc.alias) |al| if (!lc.alias_segments or segmentPrefix(c.loc, uri)) {
         const base = try evalDepth(a, c, al, depth);
         c.document_root = base;
         const loc = c.loc;
@@ -185,11 +185,18 @@ pub fn mapUri(a: std.mem.Allocator, c: *Ctx, uri: []const u8, depth: u8) Error![
         }
         const plen = if (loc) |l| @min(l.name.len, uri.len) else 0;
         return std.mem.concatWithSentinel(a, u8, &.{ base, uri[plen..] }, 0);
-    }
+    };
     var root = try evalDepth(a, c, lc.root, depth);
     if (root.len > 1 and root[root.len - 1] == '/') root = root[0 .. root.len - 1];
     c.document_root = root;
     return std.mem.concatWithSentinel(a, u8, &.{ root, uri }, 0);
+}
+
+/// The matched prefix location ends at a path segment boundary of `uri`.
+fn segmentPrefix(loc: ?*const config.Location, uri: []const u8) bool {
+    const name = (loc orelse return true).name;
+    if (name.len == 0 or name[name.len - 1] == '/' or uri.len <= name.len) return true;
+    return uri[name.len] == '/';
 }
 
 fn named(a: std.mem.Allocator, c: *Ctx, name: []const u8, depth: u8) Error![]const u8 {

@@ -82,6 +82,7 @@ const SetFlags = packed struct {
 
 const PendingListen = struct { addr: Addr, opts: ListenOpts, server: *Server };
 const PendingProxy = struct { conf: *LocConf, target: []const u8, d: *const Directive };
+const IfConf = struct { parent: *const LocConf, conf: *LocConf };
 
 const Builder = struct {
     a: std.mem.Allocator,
@@ -100,6 +101,7 @@ const Builder = struct {
     log_formats: std.ArrayList(*LogFormat) = .empty,
     pending_listens: std.ArrayList(PendingListen) = .empty,
     pending_proxies: std.ArrayList(PendingProxy) = .empty,
+    if_confs: std.ArrayList(IfConf) = .empty,
     warned: std.StringHashMapUnmanaged(void) = .empty,
     failed: bool = false,
     merge_flags: std.AutoHashMapUnmanaged(*LocConf, SetFlags) = .empty,
@@ -823,8 +825,14 @@ const Builder = struct {
                 if (needs_conf) {
                     const c = try b.child(lc);
                     c.try_files = lc.try_files;
-                    c.proxy = lc.proxy;
                     c.alias = lc.alias;
+                    // nginx checks these before the rewrite phase runs `if`, so the
+                    // `if` configuration must not drop them.
+                    c.internal = lc.internal;
+                    c.limit_except = lc.limit_except;
+                    c.unsupported_handler = lc.unsupported_handler;
+                    // proxy_pass/fastcgi_pass resolve after the whole http block.
+                    try b.if_confs.append(b.a, .{ .parent = lc, .conf = c });
                     try b.applySimple(c, d.block.?, inner_ctx, srv);
                     ifconf = c;
                 }
@@ -1078,6 +1086,9 @@ const Builder = struct {
             const host = if (std.mem.endsWith(u8, hostport, ":80")) hostport[0 .. hostport.len - 3] else hostport;
             pp.conf.proxy = .{ .upstream = ups.?, .uri = uri, .host = host, .port = port };
         }
+        for (b.if_confs.items) |ic| {
+            if (ic.conf.proxy == null) ic.conf.proxy = ic.parent.proxy;
+        }
     }
 
     fn groupListens(b: *Builder) !void {
@@ -1114,7 +1125,20 @@ const Builder = struct {
                     }
                 }
             }
-            try es.append(b.a, .{ .addr = p.addr, .server = p.server, .default = p.opts.default_server });
+            try es.append(b.a, .{ .addr = p.addr, .server = p.server, .default = p.opts.default_server, .plain = !p.opts.ssl });
+        }
+        for (socks.items, entries.items) |s, *es| {
+            // `ssl` belongs to an address: one `listen ... ssl` covers every
+            // server on it, and other addresses of the socket stay plain.
+            for (es.items) |*e| {
+                if (!s.opts.ssl) {
+                    e.plain = false;
+                    continue;
+                }
+                for (es.items) |f| {
+                    if (f.addr.eql(e.addr) and !f.plain) e.plain = false;
+                }
+            }
         }
         for (socks.items, 0..) |*s, i| s.entries = try entries.items[i].toOwnedSlice(b.a);
         b.cfg.listens = try socks.toOwnedSlice(b.a);
@@ -1325,6 +1349,31 @@ test "config errors are nginx-like" {
     defer diag.deinit();
     try t.expectError(error.ConfigFailed, loadString(t.allocator, "foo bar;", .{ .prefix = "/p", .conf_prefix = "/p", .strict = true }, &diag));
     try t.expect(diag.has("unknown directive \"foo\" in test.conf:1"));
+}
+
+test "a wildcard socket keeps each address's ssl and servers" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try loadString(t.allocator,
+        \\events {}
+        \\http {
+        \\  server { listen 8080; server_name plain; }
+        \\  server { listen 127.0.0.1:8080 ssl; server_name secure; }
+        \\  server { listen 127.0.0.1:8080; server_name secure-too; }
+        \\}
+    , .{ .prefix = "/tmp/", .conf_prefix = "/tmp/" }, &diag);
+    defer destroy(t.allocator, cfg);
+    try t.expectEqual(@as(usize, 1), cfg.listens.len);
+    const l = &cfg.listens[0];
+    const loopback = addr_mod.parseHostPort("127.0.0.1:8080", 0).?.addr;
+    const other = addr_mod.parseHostPort("10.0.0.1:8080", 0).?.addr;
+    try t.expect(l.sslFor(loopback));
+    try t.expect(!l.sslFor(other));
+    try t.expectEqual(cfg.servers[1], l.defaultFor(loopback));
+    try t.expectEqual(cfg.servers[0], l.defaultFor(other));
+    // One `listen ... ssl` covers every server on that address.
+    for (l.entries) |e| try t.expectEqual(e.addr.isWildcard(), e.plain);
 }
 
 test "HTTP protocol inheritance and TCP/QUIC socket separation" {

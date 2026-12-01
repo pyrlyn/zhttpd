@@ -54,6 +54,21 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == '/proxy/slow':
+            time.sleep(4.5)
+            self.send_response(200)
+            self.send_header('Content-Length', '4')
+            self.end_headers()
+            self.wfile.write(b'slow')
+            return
+        if self.path == '/proxy/cut':
+            # The upstream dies before the last chunk.
+            self.send_response(200)
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            self.wfile.write(b'4\r\npart\r\n')
+            self.close_connection = True
+            return
         self.send_response(200)
         self.send_header('Transfer-Encoding', 'chunked')
         self.end_headers()
@@ -159,6 +174,54 @@ def h2_exchange(port):
             events = h.receive_data(sock.recv(65536))
             if any(isinstance(e, h2.events.StreamEnded) and e.stream_id == sid for e in events):
                 break
+        # A directory redirect names the scheme and port the client reached.
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/dir'), end_stream=True)
+        sock.sendall(h.data_to_send())
+        fields, ended = {}, False
+        while not ended:
+            for e in h.receive_data(sock.recv(65536)):
+                if isinstance(e, h2.events.ResponseReceived) and e.stream_id == sid:
+                    fields = dict(e.headers)
+                ended = ended or (isinstance(e, h2.events.StreamEnded) and e.stream_id == sid)
+        assert fields[b':status'] == b'301', fields
+        assert fields[b'location'] == f'https://localhost:{port}/dir/'.encode(), fields
+        # Cookies split into fields arrive as one Cookie header.
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/cookie') + [(b'cookie', b'a=1'), (b'cookie', b'session=xyz')], end_stream=True)
+        sock.sendall(h.data_to_send())
+        body, ended = b'', False
+        while not ended:
+            for e in h.receive_data(sock.recv(65536)):
+                if isinstance(e, h2.events.DataReceived) and e.stream_id == sid:
+                    body += e.data
+                ended = ended or (isinstance(e, h2.events.StreamEnded) and e.stream_id == sid)
+        assert body == b'1 xyz a=1; session=xyz', body
+        # A body cut short upstream is reset, never ended as if it were complete.
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/proxy/cut'), end_stream=True)
+        sock.sendall(h.data_to_send())
+        outcome = None
+        while outcome is None:
+            for e in h.receive_data(sock.recv(65536)):
+                if isinstance(e, (h2.events.StreamEnded, h2.events.StreamReset)) and e.stream_id == sid:
+                    outcome = e
+            sock.sendall(h.data_to_send())
+        assert isinstance(outcome, h2.events.StreamReset), outcome
+        sid = h.get_next_available_stream_id()
+        h.send_headers(sid, headers('/proxy/slow'), end_stream=True)
+        sock.sendall(h.data_to_send())
+        body, ended = b'', False
+        while not ended:
+            data = sock.recv(65536)
+            assert data, 'connection closed while the stream was in progress'
+            for e in h.receive_data(data):
+                if isinstance(e, h2.events.DataReceived) and e.stream_id == sid:
+                    body += e.data
+                    h.acknowledge_received_data(e.flow_controlled_length, sid)
+                ended = ended or (isinstance(e, h2.events.StreamEnded) and e.stream_id == sid)
+            sock.sendall(h.data_to_send())
+        assert body == b'slow', body
 
 
 def h2_backpressure(port):
@@ -346,6 +409,16 @@ async def h3_exchange(port):
             client._quic.send_stream_data(sid, encode_uint_var(0x21) + b'ignored', end_stream=True)
             status, body = await asyncio.wait_for(client.request('/'), 5)
             assert status == 200 and body == b'HTTP/3.0 https 127.0.0.1'
+        # Unknown control frames are ignored at any size (RFC 9114 9), even
+        # when they arrive in pieces.
+        grease = encode_frame(0x21, b'x' * 20000)
+        control = client.http._local_control_stream_id
+        client._quic.send_stream_data(control, grease[:7000])
+        client.transmit()
+        await asyncio.sleep(.05)
+        client._quic.send_stream_data(control, grease[7000:])
+        status, body = await asyncio.wait_for(client.request('/'), 5)
+        assert status == 200 and body == b'HTTP/3.0 https 127.0.0.1'
         # A GOAWAY initiates graceful transport shutdown after the response has
         # drained. Quinn/h3 clients wait for CONNECTION_CLOSE, not just GOAWAY.
         future = client.request('/large')
@@ -383,6 +456,15 @@ async def h3_headers(port):
         hs = dict(client.fields[sid])
         assert hs[b'x-echo'] == b'hello h3', hs
         assert hs[b'x-mixed-case'] == b'Keep Case', hs
+
+        # A directory redirect names the scheme and port the client reached.
+        sid = client._quic.get_next_available_stream_id()
+        status, _ = await asyncio.wait_for(client.request('/dir'), 10)
+        hs = dict(client.fields[sid])
+        assert status == 301 and hs[b'location'] == f'https://localhost:{port}/dir/'.encode(), (status, hs)
+        status, body = await asyncio.wait_for(client.request(
+            '/cookie', extra=[(b'cookie', b'a=1'), (b'cookie', b'session=xyz')]), 10)
+        assert status == 200 and body == b'1 xyz a=1; session=xyz', (status, body)
 
         # Connection-specific request fields are malformed (RFC 9114 4.2):
         # H3_MESSAGE_ERROR on that stream, and the connection stays usable.
@@ -559,6 +641,12 @@ async def h3_migration(port):
             assert status == 200 and body == LARGE
             status, body = await asyncio.wait_for(client.request('/peer'), 5)
             assert status == 200 and body == f'127.0.0.1 {second} 127.0.0.1'.encode(), body
+            # Each client key update follows an exchange that acknowledged the
+            # previous one, so none of them is a premature second update.
+            for _ in range(3):
+                client._quic.request_key_update()
+                status, body = await asyncio.wait_for(client.request('/peer'), 5)
+                assert status == 200, status
     finally:
         for transport in paths:
             transport.close()
@@ -587,6 +675,7 @@ def run():
                         '-subj', '/CN=localhost', '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True)
         (temp / 'large').write_bytes(LARGE)
         (temp / 'truncated').write_bytes(LARGE)
+        (temp / 'dir').mkdir()
         port = free_port()
         # Migration needs one engine per address: like nginx without
         # quic_bpf, a multi-worker reuseport group cannot steer a new path.
@@ -611,8 +700,12 @@ http {{
         ssl_certificate_key {key};
         root {temp};
         sendfile on;
+        # Shorter than the slow upstream: an HTTP/2 connection with a stream in
+        # progress is not idle.
+        keepalive_timeout 3s;
         location = / {{ return 200 "$server_protocol $scheme $remote_addr"; }}
         location = /worker {{ return 200 "$pid"; }}
+        location = /cookie {{ return 200 "$cookie_a $cookie_session $http_cookie"; }}
         location = /peer {{ return 200 "$remote_addr $remote_port $server_addr"; }}
         location /proxy {{ proxy_pass http://127.0.0.1:{upstream.server_port}; }}
         location /limited {{ client_max_body_size 10; return 200 accepted; }}
@@ -679,8 +772,20 @@ http {{
             async def parallel():
                 await asyncio.gather(h3_exchange(port), h3_exchange(port))
             asyncio.run(parallel())
-            proc.send_signal(signal.SIGHUP)
-            time.sleep(.2)
+            assert (temp / 'server.pid').read_text().strip() == str(proc.pid)
+            # Each reload frees the master's previous generation (configuration,
+            # SNI tables, SSL_CTX); the second frees one that was itself reloaded.
+            # A changed `pid` moves the file, like nginx.
+            for pid_name in ('reloaded.pid', 'server.pid'):
+                other = temp / ('server.pid' if pid_name == 'reloaded.pid' else 'reloaded.pid')
+                cfg.write_text(config_text.replace('server.pid', pid_name))
+                proc.send_signal(signal.SIGHUP)
+                for _ in range(100):
+                    if (temp / pid_name).exists() and not other.exists():
+                        break
+                    time.sleep(.05)
+                assert (temp / pid_name).read_text().strip() == str(proc.pid)
+                assert not other.exists(), f'{other.name} kept after the pid path changed'
             h1_exchange(port)
             h1_exchange(port, "h1.local", offer_h2=True)
             h2_exchange(port)
@@ -693,6 +798,7 @@ http {{
             proc.send_signal(signal.SIGQUIT)
             proc.wait(timeout=10)
             assert proc.returncode == 0
+            assert not (temp / 'server.pid').exists(), 'pid file kept after shutdown'
             print('PASS: HTTP/1.1, HTTP/2, HTTP/3, multiplexing, uploads, static/HEAD, proxy, limits, ACL, vhosts, reuse, loss/reordering/duplicates, migration, reload, shutdown')
         except BaseException:
             log.flush(); log.seek(0); print(log.read())

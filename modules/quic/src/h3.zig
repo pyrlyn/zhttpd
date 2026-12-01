@@ -572,6 +572,8 @@ pub const Session = struct {
     peer_encoder: ?*Stream = null,
     peer_decoder: ?*Stream = null,
     settings_received: bool = false,
+    /// Bytes of an ignored control-stream frame still to discard.
+    control_skip: u64 = 0,
     /// Lowest request stream id that will be refused (after GOAWAY).
     goaway_id: ?u64 = null,
     /// Highest client bidirectional stream id seen plus 4.
@@ -669,14 +671,31 @@ pub const Session = struct {
 
     fn onControl(se: *Session, s: *Stream) void {
         while (true) {
+            if (se.control_skip > 0) {
+                se.control_skip -= skip(s, se.control_skip);
+                if (se.control_skip > 0) break;
+                continue;
+            }
             const fh = peekFrame(s) orelse break;
+            if (!se.settings_received and fh.ty != frame_settings) return se.fail(Error.missing_settings);
+            switch (fh.ty) {
+                frame_settings, frame_goaway, frame_max_push_id, frame_cancel_push => {},
+                frame_data, frame_headers, frame_push_promise => return se.fail(Error.frame_unexpected),
+                else => {
+                    if (isReservedH2Frame(fh.ty)) return se.fail(Error.frame_unexpected);
+                    // RFC 9114 9: unknown frames (GREASE, extensions) are ignored
+                    // whatever their size, so discard them as they arrive.
+                    s.consume(fh.size);
+                    se.control_skip = fh.len;
+                    continue;
+                },
+            }
             if (fh.len > 4096) return se.fail(Error.excessive_load);
             if (s.available() < fh.size + fh.len) break;
             var payload: [4096 + 16]u8 = undefined;
             const total: usize = @intCast(fh.size + fh.len);
             _ = s.read(payload[0..total]);
             const body = payload[fh.size..total];
-            if (!se.settings_received and fh.ty != frame_settings) return se.fail(Error.missing_settings);
             switch (fh.ty) {
                 frame_settings => {
                     if (se.settings_received) return se.fail(Error.frame_unexpected);
@@ -706,8 +725,7 @@ pub const Session = struct {
                     _ = r.varint() catch return se.fail(Error.frame);
                     if (r.left() != 0) return se.fail(Error.frame);
                 },
-                frame_data, frame_headers, frame_push_promise => return se.fail(Error.frame_unexpected),
-                else => if (isReservedH2Frame(fh.ty)) return se.fail(Error.frame_unexpected),
+                else => unreachable,
             }
         }
         if (s.finReceived() and s.available() == 0) se.fail(Error.closed_critical_stream);

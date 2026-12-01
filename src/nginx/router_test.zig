@@ -67,6 +67,35 @@ test "nested locations, regex order, captures" {
     try t.expect(findLocation(locs, "/nothing").loc == null);
 }
 
+test "an if configuration keeps the location's handler and access rules" {
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try config.loadString(t.allocator,
+        \\http { server { listen 8080;
+        \\  location ~ \.php$ { fastcgi_pass 127.0.0.1:9000; if ($request_method = POST) { add_header X 1; } }
+        \\  location /app { proxy_pass http://127.0.0.1:8081; limit_except GET { deny all; }
+        \\    if ($http_origin) { add_header Vary Origin; } if ($arg_x) { proxy_pass http://127.0.0.1:8082; } }
+        \\  location /hidden { internal; if ($arg_x) { add_header Z 1; } }
+        \\  location /legacy { uwsgi_pass 127.0.0.1:9001; if ($arg_x) { add_header W 1; } }
+        \\} }
+    , .{ .prefix = "/p", .conf_prefix = "/p" }, &diag);
+    defer config.destroy(t.allocator, cfg);
+    const locs = cfg.servers[0].locations;
+    const php = findLocation(locs, "/index.php").loc.?;
+    const php_if = php.stmts[0].if_.conf.?;
+    try t.expect(php_if.proxy != null);
+    try t.expectEqual(php.conf.gateway, php_if.gateway);
+    const app = findLocation(locs, "/app").loc.?;
+    const app_if = app.stmts[0].if_.conf.?;
+    try t.expect(app_if.proxy != null and app_if.limit_except != null);
+    // An `if` with its own proxy_pass keeps it instead of the location's.
+    const own = app.stmts[1].if_.conf.?;
+    try t.expectEqual(@as(u16, 8082), own.proxy.?.port);
+    try t.expectEqual(@as(u16, 8081), app_if.proxy.?.port);
+    try t.expect(findLocation(locs, "/hidden").loc.?.stmts[0].if_.conf.?.internal);
+    try t.expect(findLocation(locs, "/legacy").loc.?.stmts[0].if_.conf.?.unsupported_handler != null);
+}
+
 test "server_name selection" {
     var diag: Diag = .{ .gpa = t.allocator };
     defer diag.deinit();

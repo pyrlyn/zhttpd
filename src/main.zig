@@ -235,7 +235,8 @@ fn applyGlobals(cfg: *config.Config, g: []const u8, diag: *Diag) !void {
         if (std.mem.eql(u8, d.name, "worker_processes") and d.args.len == 1) {
             cfg.worker_processes = if (std.mem.eql(u8, d.args[0], "auto")) os.ncpu() else try std.fmt.parseInt(u32, d.args[0], 10);
         } else if (std.mem.eql(u8, d.name, "pid") and d.args.len == 1) {
-            cfg.pid_path = if (std.mem.eql(u8, d.args[0], "off")) null else try cfg.arena.allocator().dupe(u8, d.args[0]);
+            // Relative to the prefix, like `pid` in the configuration file.
+            cfg.pid_path = if (std.mem.eql(u8, d.args[0], "off")) null else try z.conf.parser.fullName(cfg.arena.allocator(), cfg.prefix, d.args[0]);
         } else if (std.mem.eql(u8, d.name, "daemon") or std.mem.eql(u8, d.name, "master_process")) {
             // always foreground with a master process
         } else {
@@ -533,6 +534,26 @@ fn destroyConfig(gpa: std.mem.Allocator, cfg: *config.Config) void {
     gpa.destroy(cfg);
 }
 
+/// Frees the master's copy of a replaced generation. Its workers are separate
+/// processes with their own copies, which they keep until they exit.
+fn releaseGeneration(gpa: std.mem.Allocator, gen: *Generation) void {
+    for (gen.fds) |list| gpa.free(list);
+    gpa.free(gen.fds);
+    for (gen.sni) |table| if (table) |t| {
+        if (tls.enabled) tls.freeSni(gpa, t);
+    };
+    gpa.free(gen.sni);
+    gpa.free(gen.pids);
+    gpa.free(gen.encrypted_snapshots);
+    gpa.free(gen.cleanup_retries);
+    gpa.free(gen.protected_tls_inodes);
+}
+
+fn samePidPath(a: ?[]const u8, b: ?[]const u8) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return std.mem.eql(u8, a.?, b.?);
+}
+
 fn validateReload(gpa: std.mem.Allocator, cfg: *config.Config, active: *const config.Config, globals: ?[]const u8, diag: *Diag) !void {
     if (globals) |g| try applyGlobals(cfg, g, diag);
     try multiplex.validate(cfg);
@@ -716,6 +737,9 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
     var refresh_tls = false;
     var refresh_at: i64 = 0; // earliest retry after a certificate refresh failed
     var old: std.ArrayList(c.pid_t) = .empty; // workers of previous generations, shutting down
+    // Replaced configurations a running ACME child still points into
+    // (`acme_active`); they are freed once it exits.
+    var stale: std.ArrayList(*config.Config) = .empty;
     while (true) {
         sleepMs(100);
         // reap children
@@ -779,6 +803,10 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
                 }
             }
         }
+        if (acme_pid == 0) {
+            for (stale.items) |cfg| destroyConfig(gpa, cfg);
+            stale.clearRetainingCapacity();
+        }
         if (m_terminate or m_quit) {
             if (acme_pid > 0) stopAcme(acme_pid, encrypted_job);
             const sig: c_int = if (m_terminate) SIGTERM else SIGQUIT;
@@ -808,7 +836,7 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
                 }
                 sleepMs(100);
             }
-            removePid(cfg0);
+            removePid(gen.cfg);
             return 0;
         }
         // fork() fails transiently (EAGAIN, ENOMEM); keep the worker count
@@ -837,6 +865,10 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
         if (m_reload) {
             m_reload = false;
             watcher.beginAttempt(writer);
+            // Messages are echoed as they come; keeping them would grow the
+            // master with every reload.
+            diag.deinit();
+            diag.messages = .empty;
             eprint("zhttpd: [notice] reconfiguring\n", .{});
             if (pending) |cfg| {
                 if (acme_pending) {
@@ -941,11 +973,18 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
                 _ = kill(p, SIGQUIT);
                 old.append(gpa, p) catch {};
             };
-            gpa.free(gen.encrypted_snapshots);
-            gpa.free(gen.cleanup_retries);
-            gpa.free(gen.protected_tls_inodes);
+            const previous_cfg = gen.cfg;
+            releaseGeneration(gpa, &gen);
             gen = next;
-            if (owns_candidate) watcher.accept();
+            if (owns_candidate) {
+                watcher.accept();
+                // Like nginx, a reload that changes `pid` moves the file.
+                if (!samePidPath(previous_cfg.pid_path, ncfg.pid_path)) {
+                    writePid(ncfg);
+                    removePid(previous_cfg);
+                }
+                if (acme_pid > 0) stale.append(gpa, previous_cfg) catch {} else destroyConfig(gpa, previous_cfg);
+            }
             eprint("zhttpd: [notice] reload complete\n", .{});
             cleanupActivatedCaches(gpa, &gen, &watcher);
         }

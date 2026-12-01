@@ -292,7 +292,8 @@ fn interpretHeader(req: *Request, name: []const u8, value: []const u8) ParseErro
             req.host = value;
         },
         6 => if (std.ascii.eqlIgnoreCase(name, "expect")) {
-            if (std.ascii.eqlIgnoreCase(value, "100-continue")) req.expect_continue = true;
+            // RFC 9110 10.1.1: an HTTP/1.0 client cannot parse a 1xx interim response.
+            if (req.version == .http11 and std.ascii.eqlIgnoreCase(value, "100-continue")) req.expect_continue = true;
         },
         10 => if (std.ascii.eqlIgnoreCase(name, "connection")) {
             var it = std.mem.tokenizeAny(u8, value, ", \t");
@@ -308,15 +309,11 @@ fn interpretHeader(req: *Request, name: []const u8, value: []const u8) ParseErro
         },
         17 => if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
             if (req.version == .http10) return error.BadRequest;
-            // only "chunked" (possibly with identity) is supported, like nginx
-            var it = std.mem.tokenizeAny(u8, value, ", \t");
-            var saw_chunked = false;
-            while (it.next()) |tok| {
-                if (std.ascii.eqlIgnoreCase(tok, "chunked")) {
-                    saw_chunked = true;
-                } else if (!std.ascii.eqlIgnoreCase(tok, "identity")) return error.NotImplemented;
-            }
-            if (!saw_chunked) return error.NotImplemented;
+            // Like nginx, only a single, exact "chunked": any other coding list
+            // (e.g. "chunked, identity") can be framed differently by an upstream
+            // proxy and so smuggle a request.
+            if (req.chunked) return error.BadRequest;
+            if (!std.ascii.eqlIgnoreCase(value, "chunked")) return error.NotImplemented;
             req.chunked = true;
         },
         else => {},
@@ -569,6 +566,8 @@ test "reused request resets metadata and hides previous headers" {
     try t.expect(req.header("x-old") == null);
     try t.expect(req.content_length == null);
     try t.expect(!req.expect_continue and !req.chunked and req.keep_alive);
+    _ = try parse("POST / HTTP/1.0\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n", &req, &pb);
+    try t.expect(!req.expect_continue);
 }
 
 test "incomplete, 1.0 keep-alive, pipelining" {
@@ -605,6 +604,8 @@ test "malformed requests" {
         .{ .s = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n", .e = error.BadRequest },
         .{ .s = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", .e = error.BadRequest },
         .{ .s = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", .e = error.NotImplemented },
+        .{ .s = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, identity\r\n\r\n", .e = error.NotImplemented },
+        .{ .s = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n", .e = error.BadRequest },
         .{ .s = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n", .e = error.BadRequest },
         .{ .s = "GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n", .e = error.BadRequest },
     };

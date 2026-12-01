@@ -351,7 +351,7 @@ pub const Worker = struct {
                     cn.id = w.next_id;
                     w.next_id += 1;
                     if (l.listen.entries[0].server.conf.tcp_nodelay) net.setNoDelay(acc.fd);
-                    if (tls.enabled) if (l.sni) |sni| {
+                    if (tls.enabled) if (l.sni) |sni| if (l.listen.sslFor(cn.local)) {
                         cn.ssl = tls.newConn(sni, acc.fd) orelse {
                             cn.state = .read_head;
                             cn.close();
