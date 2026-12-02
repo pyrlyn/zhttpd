@@ -2,7 +2,8 @@
 # Build Linux binaries for the zhttpd bench inside the zhttpd-bench Lima VM.
 # Safe to re-run. Never writes Darwin outputs (tools/nginx, tools/oha, zig-out).
 set -euo pipefail
-ROOT="${ROOT:-/Users/listepo/Grok/zig-http-server}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 if [ "$(uname)" != Linux ]; then
   echo "setup-vm.sh must run inside the Linux VM, not on $(uname)" >&2
   exit 1

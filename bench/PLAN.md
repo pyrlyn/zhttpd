@@ -1,15 +1,21 @@
 # zhttpd benchmark plan
 
-Compare the Zig HTTP/1.0+1.1 server (`zhttpd`) to nginx on the **same** `nginx.conf`,
-the same static files, and the same load tool (`oha`, built under `~/Grok`, no brew).
+Compare zhttpd to nginx on the **same** `nginx.conf`, the same static files,
+and the same load tool (`oha`, built under `~/Grok`, no brew).
 nginx is always the reference. The HttpArena leader for the protocol under test is
-also run where we have a binary; HTTP/1.1 first.
+also run where we have a binary.
+
+This plan's original scenarios target HTTP/1.0 and HTTP/1.1 (`http2 off` in the
+shared nginx.conf). HTTP/2 and HTTP/3 comparisons are in
+[H2-H3-OPTIMIZATION.md](H2-H3-OPTIMIZATION.md) and related reports. zhttpd also
+has Apache, OpenLiteSpeed and Caddy configuration adapters; comparing against
+those servers' binaries is still deferred here.
 
 ## Platforms
 
 | Platform | Event backend | Where |
 |---|---|---|
-| macOS (this Mac, M3 Max) | kqueue | host, `~/Grok/zig-http-server` |
+| macOS (this Mac, M3 Max) | kqueue | host, zhttpd repository root |
 | Linux aarch64 | epoll (`reuseport`) | Lima `zhttpd-bench`; TLS continuation uses isolated `zhttpd-tls-perf` |
 
 `io_uring` is **not** used. nginx 1.30.6 (the version already built from `deps/`) has
@@ -152,7 +158,7 @@ copy at `bench/RESULTS.md`.
 ## How to run
 
 ```bash
-# from ~/Grok/zig-http-server, after zhttpd / nginx / oha / certs exist
+# from the zhttpd repository root, after zhttpd / nginx / oha / certs exist
 bench/run.sh --quick          # smoke
 bench/run.sh                  # full plan on this machine
 SERVERS="zhttpd nginx" bench/run.sh
@@ -201,8 +207,8 @@ python3 bench/check-target.py bench/results/STAMP 1.5
 
 # Linux (after the VM exists — see bench/lima/README.md)
 limactl start zhttpd-bench    # never start/stop default, infra-test, Colima, tc-prod-*
-limactl shell zhttpd-bench -- bash /Users/listepo/Grok/zig-http-server/bench/lima/setup-vm.sh
-limactl shell zhttpd-bench -- bash /Users/listepo/Grok/zig-http-server/bench/run.sh
+limactl shell zhttpd-bench -- bash "$PWD/bench/lima/setup-vm.sh"
+limactl shell zhttpd-bench -- bash "$PWD/bench/run.sh"
 ```
 
 Do not publish a run whose `load.log` shows a colliding leftover server, bind

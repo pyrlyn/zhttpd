@@ -13,7 +13,7 @@ Two official runs of the same plan (`DURATION=10` `REPS=2`, ABBA, ReleaseFast, s
 
 **Prefer the Linux tables** for ranking: the 4-CPU VM was otherwise idle and the `[min-max]` spreads are small. The Mac run is the same suite but the host load was 7–35 (other VMs and desktop jobs) and the 1-minute load average lags, so Mac “vs nginx” ratios are not a stable ranking.
 
-How to run: `bench/run.sh --quick` or `bench/run.sh` from `~/Grok/zig-http-server` (see `bench/PLAN.md`). Linux: `bench/lima/README.md` (`zhttpd-bench` only; do not touch `default`, `infra-test`, Colima, or `tc-prod-*`).
+How to run: `bench/run.sh --quick` or `bench/run.sh` from the zhttpd repository root (see `bench/PLAN.md`). Linux: `bench/lima/README.md` (`zhttpd-bench` only; do not touch `default`, `infra-test`, Colima, or `tc-prod-*`).
 
 `aborted due to deadline` is oha closing keep-alive connections at the end of a timed run, not a server failure. Keep-alive-off / handshake runs completed with 0 such errors.
 
