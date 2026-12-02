@@ -251,7 +251,7 @@ def write_table(summary):
 
 
 def charts(summary):
-    # One chart per size class (SVG + PNG), standard library only; see docs/benchmarks/charts/.
+    # One chart per size class (SVG + PNG) with the pyrlyn-charts library; see docs/benchmarks/charts/.
     sys.path.insert(0, str(DOCS / 'charts'))
     import zhttpd_charts
     zhttpd_charts.main([])
