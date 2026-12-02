@@ -502,15 +502,10 @@ fn serveOpenFile(conn: *Conn, meta: os.Meta, is_head: bool, mapped: ?*filecache.
             return;
         }
     }
-    if (conn.file_borrowed) {
-        // the response outlives this call: take a private descriptor, since the
-        // cache may close or replace its own on revalidation or eviction
-        const d = c.dup(conn.file_fd);
-        conn.file_fd = -1;
-        conn.file_borrowed = false;
-        if (d < 0) return finalize(conn, 500);
-        conn.file_fd = d;
-    }
+    // A multiplexed stream is flushed by its codec, which may run other streams'
+    // handlers (and so cache lookups) first: it needs a private descriptor now.
+    // An HTTP/1 connection takes one only if `Conn.drive` returns mid-response.
+    if (conn.file_borrowed and conn.transport_stream != null and !conn.ownFile()) return finalize(conn, 500);
     conn.prepareFileBuffer(size);
     conn.setOutput(&.{head});
     conn.file_off = start;
@@ -721,7 +716,7 @@ pub fn sendRedirect(conn: *Conn, code: u16, raw_target: []const u8) void {
 }
 
 fn hostLocal(conn: *Conn, buf: []u8) []const u8 {
-    return conn.local.formatIp(buf);
+    return conn.localAddr().formatIp(buf);
 }
 
 // ------------------------------------------------------------------ response heads

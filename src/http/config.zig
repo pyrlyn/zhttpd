@@ -215,6 +215,14 @@ pub const Listen = struct {
         return false;
     }
 
+    /// Whether the servers of this socket differ by local address, so a
+    /// connection has to know its own before one can be picked.
+    pub fn selectsByAddress(l: *const Listen) bool {
+        if (!l.addr.isWildcard()) return false;
+        for (l.entries) |e| if (!e.addr.isWildcard()) return true;
+        return false;
+    }
+
     /// `owned` is `ownsAddress(local)`, computed once per lookup.
     pub fn applies(e: Entry, local: Addr, owned: bool) bool {
         return if (e.addr.isWildcard()) !owned else e.addr.sameHost(local);
