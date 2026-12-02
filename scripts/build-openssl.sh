@@ -28,7 +28,10 @@ export RANLIB="$(mise which llvm-ranlib)"
 # before and after a patch changed it.
 [[ ! -f Makefile ]] || mise exec -- make clean >/dev/null
 # One section per function and constant: src/hot-layout.ld places the used ones side by side.
-mise exec -- perl ./Configure no-shared no-tests no-docs --prefix="$D/openssl-install" --libdir=lib \
+# enable-ktls: src/server/tls_tx.c takes over record sealing through OpenSSL's
+# kTLS hand-off and is compiled out without it. Configure drops the option
+# where the platform has no kTLS.
+mise exec -- perl ./Configure no-shared no-tests no-docs enable-ktls --prefix="$D/openssl-install" --libdir=lib \
   -ffunction-sections -fdata-sections
 mise exec -- make -j"$J"
 mise exec -- make install_sw
