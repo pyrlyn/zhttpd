@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Regenerate the zhttpd vs nginx charts (Python standard library only).
+"""Regenerate the zhttpd vs nginx charts with the pyrlyn-charts library.
 
     python3 docs/benchmarks/charts/zhttpd_charts.py [--no-png]
 
 Reads  docs/benchmarks/results.json  (the `summary` list: one median row per size / keep-alive / server)
-and writes docs/benchmarks/zhttpd-vs-nginx-{1k,100k,10m}.svg and .png. The look is defined by
-pyrlyn_style.py in this directory (shared by all Pyrlyn benchmark repositories). PNG export needs
+and writes docs/benchmarks/zhttpd-vs-nginx-{1k,100k,10m}.svg and .png. The look comes from the
+shared pyrlyn-charts library (https://github.com/pyrlyn/benchcharts, Python standard library only);
+install it with `python3 -m pip install -r docs/benchmarks/charts/requirements.txt`. PNG export needs
 Chrome/Chromium, rsvg-convert, resvg or cairosvg; without one only the SVG is written.
 """
 import json
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pyrlyn_style import BASE, OURS, Bar, Chart, Group, Header, Panel, fmt_value, save_png, time_unit  # noqa: E402
+try:
+    from pyrlyn_charts import BASE, OURS, Bar, Chart, Group, Header, Panel, fmt_value, save_png, time_unit
+except ImportError:  # pragma: no cover
+    sys.exit("pyrlyn-charts is not installed: python3 -m pip install -r docs/benchmarks/charts/requirements.txt")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH = os.environ.get("BENCH_DIR") or os.path.dirname(HERE)  # docs/benchmarks
