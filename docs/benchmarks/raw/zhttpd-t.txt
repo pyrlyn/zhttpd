@@ -1,0 +1,5 @@
+zhttpd: [warn] "accept_mutex" directive is not implemented by zhttpd, ignored in nginx.conf:13
+zhttpd: [warn] "tcp_nopush" directive is not implemented by zhttpd, ignored: headers and first body bytes are already coalesced in nginx.conf:24
+zhttpd: the configuration file nginx.conf syntax is ok
+zhttpd: configuration file nginx.conf test is successful
+zhttpd: note: 0 unknown and 2 accepted-but-ignored directive uses (see warnings above)

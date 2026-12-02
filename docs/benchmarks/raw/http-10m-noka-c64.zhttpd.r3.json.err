@@ -1,0 +1,1 @@
+{"elapsed": 2.256468129000041, "client_cpu_cores": 0.9914853089422737, "server_cpu_cores": 0.11965602196192075, "server_memory": {"samples": 45, "processes": 2, "interval_ms": 50, "peak_rss_kib": 6468, "median_rss_kib": 6468, "mean_rss_kib": 6317.333333333333, "peak_pss_kib": 3942, "median_pss_kib": 3942, "mean_pss_kib": 3791.3333333333335}}

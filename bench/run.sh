@@ -81,7 +81,9 @@ small = ("<!DOCTYPE html>\n<html>\n<head>\n<title>Welcome</title>\n</head>\n<bod
          + "<p>" + "zhttpd benchmark page. " * 22 + "</p>\n</body>\n</html>\n")
 open(os.path.join(d, "small.html"), "w").write(small[:612].ljust(612))
 for name, size in (("medium.bin", 64 * 1024), ("large.bin", 1024 * 1024),
-                   ("huge.bin", 100 * 1024 * 1024)):
+                   ("huge.bin", 100 * 1024 * 1024),
+                   # size classes for bench/zhttpd_vs_nginx.py (1 KiB / 100 KiB / 10 MiB)
+                   ("1k.bin", 1024), ("100k.bin", 100 * 1024), ("10m.bin", 10 * 1024 * 1024)):
     p = os.path.join(d, name)
     if not os.path.exists(p) or os.path.getsize(p) != size:
         with open(p, "wb") as f:
@@ -124,8 +126,15 @@ https-huge-ka-c64|https|1|64|/static/huge.bin
 https-small-noka-c64|https|0|64|/static/small.html"
 fi
 
+# SCENARIOS_FILE replaces the built-in list (same format, '#' comments allowed).
+# An optional 6th field sets the request count of a keep-alive-off scenario.
+if [ -n "${SCENARIOS_FILE:-}" ]; then
+  SCENARIOS=$(grep -vE '^[[:space:]]*(#|$)' "$SCENARIOS_FILE")
+  [ -n "$SCENARIOS" ] || { echo "SCENARIOS_FILE has no scenarios" >&2; exit 1; }
+fi
+
 # ---------------------------------------------------------------- helpers
-if [ "$HTTP_VERSION" != 1.1 ]; then
+if [ "$HTTP_VERSION" != 1.1 ] && [ -z "${SCENARIOS_FILE:-}" ]; then
   SCENARIOS="h$HTTP_VERSION-small-ka-c4-p$STREAMS|https|1|4|/static/small.html
 h$HTTP_VERSION-small-ka-c16-p$STREAMS|https|1|16|/static/small.html
 h$HTTP_VERSION-large-ka-c4-p$STREAMS|https|1|4|/static/large.bin"
@@ -313,12 +322,12 @@ for rep in $(seq 1 "$REPS"); do
       else ps -eo pcpu,comm --sort=-pcpu | head -6
       fi; } >> "$OUT/load.log"
     start_server "$srv" || exit 1
-    while IFS='|' read -r name scheme ka conns path; do
+    while IFS='|' read -r name scheme ka conns path nreq; do
       [ -z "$name" ] && continue
       # Fresh-connection loads can exhaust ephemeral ports. Keep-alive loads
       # reuse their bounded connection set and need no TIME_WAIT drain.
       [ "$ka" = 1 ] || wait_time_wait
-      if [ "$ka" = 1 ]; then w="$WARMUP"; d="$DURATION"; else w="n500"; d="n$NOKA_N"; fi
+      if [ "$ka" = 1 ]; then w="$WARMUP"; d="$DURATION"; else w="n500"; d="n${nreq:-$NOKA_N}"; fi
       oha_run "$scheme" "$ka" "$conns" "$path" "$w" /dev/null >/dev/null 2>&1 || exit 1
       [ "$ka" = 0 ] && wait_time_wait
       lb=$(loadavg)
