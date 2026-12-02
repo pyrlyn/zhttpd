@@ -32,7 +32,7 @@ NGINX_VERSION = os.environ.get('NGINX_VERSION', '1.30.8')  # nginx.org stable, 2
 ZIG_VERSION = '0.17.1'
 OHA_VERSION = '1.16.0'
 SERVERS = ('zhttpd', 'nginx')
-SIZES = {'1k': '1 KiB', '100k': '100 KiB', '10m': '10 MiB'}
+SIZES = {'1k': '1 KiB', '100k': '100 KiB', '1m': '1 MiB', '10m': '10 MiB'}
 COLORS = {'zhttpd': '#f7a41d', 'nginx': '#009639'}
 
 

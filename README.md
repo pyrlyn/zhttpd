@@ -10,7 +10,7 @@ The HTTP/1.1-only build also supports the optional AWS-LC TLS backend.
 ## Benchmarks
 
 zhttpd vs **nginx 1.30.8** (latest stable on nginx.org), HTTP/1.1 plain, static files of
-1 KiB, 100 KiB and 10 MiB, 64 connections. **Both servers loaded the identical
+1 KiB, 100 KiB, 1 MiB and 10 MiB, 64 connections. **Both servers loaded the identical
 [`docs/benchmarks/nginx.conf`](docs/benchmarks/nginx.conf)** (zhttpd through its nginx
 compatibility, `zhttpd -c nginx.conf`; nginx with the same file unchanged). zhttpd accepts
 every directive in it and ignores two (`accept_mutex`, `tcp_nopush`;
@@ -18,16 +18,19 @@ every directive in it and ignores two (`accept_mutex`, `tcp_nopush`;
 
 ![1 KiB](docs/benchmarks/zhttpd-vs-nginx-1k.png)
 ![100 KiB](docs/benchmarks/zhttpd-vs-nginx-100k.png)
+![1 MiB](docs/benchmarks/zhttpd-vs-nginx-1m.png)
 ![10 MiB](docs/benchmarks/zhttpd-vs-nginx-10m.png)
 
 | size | server | requests/s (keep-alive) | p50 / p95 / p99 ms | new connections/s | peak / avg RSS MiB |
 |---|---|---:|---:|---:|---:|
-| 1 KiB | zhttpd | **204,791** | 0.28 / **0.45** / **0.70** | **47,994** | **8.1 / 5.0** |
-| 1 KiB | nginx | 161,751 | 0.31 / 0.85 / 1.55 | 45,765 | 21.6 / 18.6 |
-| 100 KiB | zhttpd | 43,163 | 1.06 / 2.85 / 4.54 | 28,888 | **8.2 / 5.0** |
-| 100 KiB | nginx | **61,131** | **0.76 / 1.78 / 2.24** | **30,614** | 21.6 / 18.6 |
-| 10 MiB | zhttpd | 358 | 176 / **214** / 263 | 402 | **9.4 / 6.2** |
-| 10 MiB | nginx | 364 | **166** / 243 / **256** | 360 | 21.6 / 21.1 |
+| 1 KiB | zhttpd | **331,925** | **0.18 / 0.25 / 0.29** | **114,320** | **8.3 / 5.0** |
+| 1 KiB | nginx | 197,259 | 0.32 / 0.37 / 0.42 | 91,131 | 21.2 / 18.6 |
+| 100 KiB | zhttpd | **145,720** | 0.42 / 0.59 / 0.69 | **83,992** | **8.3 / 5.1** |
+| 100 KiB | nginx | 114,849 | **0.39 / 0.52 / 0.67** | 78,187 | 21.2 / 18.6 |
+| 1 MiB | zhttpd | **26,999** | **2.36 / 3.01 / 3.30** | **28,006** | **8.3 / 5.1** |
+| 1 MiB | nginx | 25,774 | 2.47 / 3.14 / 3.43 | 27,140 | 21.2 / 18.6 |
+| 10 MiB | zhttpd | 3,282 | **19.0 / 22.3 / 23.3** | **4,508** | **9.5 / 6.3** |
+| 10 MiB | nginx | **3,475** | 19.7 / 28.3 / 30.7 | 4,471 | 21.2 / 20.7 |
 
 Medians of 3 repetitions (ABBA order). RSS is the whole server process tree (2 processes
 for each server: master + 1 worker) sampled every 50 ms; peak is the maximum over all
@@ -36,39 +39,43 @@ Full table (PSS, CPU, per-CPU efficiency): [docs/benchmarks/results.md](docs/ben
 
 **Conclusions**
 
-- **1 KiB:** zhttpd is faster: 1.27x requests/s (204.8k vs 161.8k), p99 0.70 vs 1.55 ms,
-  1.05x new connections/s (48.0k vs 45.8k), and 1.67x requests per server CPU-second.
-- **100 KiB:** zhttpd loses: 0.71x requests/s (43.2k vs 61.1k), p99 2.0x higher
-  (4.54 vs 2.24 ms), 0.94x new connections/s (28.9k vs 30.6k).
-- **10 MiB:** a tie within noise: 0.98x requests/s (358 vs 364, about 3.5 GiB/s),
-  p99 263 vs 256 ms, 1.11x new connections/s (402 vs 360; repetitions overlap).
-  Both servers use only ~0.08 CPU here, so the client is the limit.
-- **Memory:** zhttpd uses 2.3–2.7x less peak RSS and 3.4–3.7x less average RSS in every
+- **1 KiB:** zhttpd is faster: 1.68x requests/s (331.9k vs 197.3k), p99 0.29 vs 0.42 ms,
+  1.25x new connections/s (114.3k vs 91.1k).
+- **100 KiB:** zhttpd is faster: 1.27x requests/s (145.7k vs 114.8k) at the same p99
+  (0.69 vs 0.67 ms), 1.07x new connections/s (84.0k vs 78.2k).
+- **1 MiB:** zhttpd is slightly ahead: 1.05x requests/s (27.0k vs 25.8k, about 26 GiB/s),
+  1.03x new connections/s (28.0k vs 27.1k).
+- **10 MiB:** a tie within noise: 0.94x requests/s (3,282 vs 3,475, about 32 GiB/s; nginx
+  repetitions span 2,977 to 3,503), p99 23.3 vs 30.7 ms, 1.01x new connections/s.
+- **Memory:** zhttpd uses 2.2–2.6x less peak RSS and 3.3–3.7x less average RSS in every
   size class (5–6 MiB vs 19–21 MiB).
-- **Caveat:** on 2 vCPUs oha gets one CPU and saturates it (0.95–1.00 cores) in every
-  run, so absolute requests/s are partly client-bound, and repetitions vary by -20% to +24%
-  around the median at 100 KiB ([raw runs](docs/benchmarks/raw/)).
+- **Caveat:** from 100 KiB up both servers spend nearly all of their CPU inside the kernel
+  (`sendfile`, TCP, the loopback device), which is the same code for both, so the gap
+  narrows as files grow. The server's single CPU is the limit in every keep-alive run
+  (0.96–1.00 cores); oha runs on the other seven CPUs
+  ([raw runs](docs/benchmarks/raw/)).
 
 **Test environment**
 
 ```text
-VM        Lima "zjit-bench", vz, aarch64, 2 vCPU, 4 GiB RAM, 12 GiB disk, no swap
-Host      Apple M3 Max (macOS); guest CPU reported as Apple, 2 cores
+VM        Lima "zhttpd-bench", vz, aarch64, 8 vCPU, 8 GiB RAM, 20 GiB disk, no swap
+Host      Apple M3 Max (macOS); guest CPU reported as Apple, 8 cores
 OS        Ubuntu 26.04 LTS, Linux 7.0.0-28-generic (aarch64)
-zhttpd    6093cf8, Zig 0.17.1, -Doptimize=ReleaseFast -Dtls=true -Dhttp=true,
-          OpenSSL 3.5.9 (repository patches) + nghttp2 1.71.0, epoll
+zhttpd    Zig 0.17.1, -Doptimize=ReleaseFast -Dtls=true -Dhttp=true,
+          OpenSSL 3.5.9 (repository patches, enable-ktls) + nghttp2 1.71.0, epoll
 nginx     1.30.8 from nginx.org source, gcc 15.2.0 -O2, OpenSSL 3.5.9 (same build),
           --with-http_ssl_module --with-http_v2_module --with-http_v3_module --with-threads
 Config    docs/benchmarks/nginx.conf for both: worker_processes 1, epoll, reuseport,
           sendfile, tcp_nodelay, open_file_cache, access_log off
-CPUs      server pinned to CPU 0 (taskset), oha pinned to CPU 1
+CPUs      server pinned to CPU 0 (taskset), oha pinned to CPUs 1-7
 Load      oha 1.16.0, -c 64, keep-alive: 3 s warm-up + 15 s; keep-alive off:
-          --disable-keepalive, 20000 / 10000 / 1000 requests (1 KiB / 100 KiB / 10 MiB)
+          --disable-keepalive, 20000 / 10000 / 4000 / 1000 requests
+          (1 KiB / 100 KiB / 1 MiB / 10 MiB)
 ```
 
 Details: [docs/benchmarks/vm.txt](docs/benchmarks/vm.txt), [env.txt](docs/benchmarks/env.txt).
-Reproduce inside a 2 vCPU / 4 GiB Linux VM:
-`python3 bench/zhttpd_vs_nginx.py setup && python3 bench/zhttpd_vs_nginx.py run`
+Reproduce inside an 8 vCPU / 8 GiB Linux VM:
+`python3 bench/zhttpd_vs_nginx.py setup && LOAD_CPUS=1-7 python3 bench/zhttpd_vs_nginx.py run`
 (see [docs/benchmarks/README.md](docs/benchmarks/README.md)).
 
 Earlier harness runs and methodology: [bench/PLAN.md](bench/PLAN.md),

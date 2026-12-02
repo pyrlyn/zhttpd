@@ -5,5 +5,7 @@ http-1k-ka-c64|http|1|64|/static/1k.bin
 http-1k-noka-c64|http|0|64|/static/1k.bin|20000
 http-100k-ka-c64|http|1|64|/static/100k.bin
 http-100k-noka-c64|http|0|64|/static/100k.bin|10000
+http-1m-ka-c64|http|1|64|/static/1m.bin
+http-1m-noka-c64|http|0|64|/static/1m.bin|4000
 http-10m-ka-c64|http|1|64|/static/10m.bin
 http-10m-noka-c64|http|0|64|/static/10m.bin|1000

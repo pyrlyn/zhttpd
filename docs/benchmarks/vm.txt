@@ -1,7 +1,7 @@
 # Benchmark VM (inside the guest)
 
 ## uname -a
-Linux lima-zjit-bench 7.0.0-28-generic #28-Ubuntu SMP PREEMPT_DYNAMIC Sun Jun 21 00:50:10 UTC 2026 aarch64 GNU/Linux
+Linux lima-zhttpd-bench 7.0.0-28-generic #28-Ubuntu SMP PREEMPT_DYNAMIC Sun Jun 21 00:50:10 UTC 2026 aarch64 GNU/Linux
 
 ## /etc/os-release
 PRETTY_NAME="Ubuntu 26.04 LTS"
@@ -9,36 +9,36 @@ VERSION_ID="26.04"
 
 ## lscpu
 Architecture:                            aarch64
-CPU(s):                                  2
-On-line CPU(s) list:                     0,1
+CPU(s):                                  8
+On-line CPU(s) list:                     0-7
 Vendor ID:                               Apple
 Model name:                              -
 Thread(s) per core:                      1
-Core(s) per cluster:                     2
+Core(s) per cluster:                     8
 Socket(s):                               -
 BogoMIPS:                                48.00
 Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp flagm2 frint i8mm bf16 bti afp rpres
-NUMA node0 CPU(s):                       0,1
+NUMA node0 CPU(s):                       0-7
 
 ## free -m
                total        used        free      shared  buff/cache   available
-Mem:            3896         597        1150           1        2338        3299
+Mem:            7913         654        1433          18        6049        7259
 Swap:              0           0           0
 
 ## nproc
-2
+8
 
 ## sysctl
 net.ipv4.ip_local_port_range = 32768	60999
 net.ipv4.tcp_tw_reuse = 2
 net.core.somaxconn = 4096
 
-## Lima instance (host: ~/.lima/zjit-bench/lima.yaml)
+## Lima instance (host: ~/.lima/zhttpd-bench/lima.yaml)
 minimumLimaVersion: 2.0.0
 vmType: vz
 arch: aarch64
-cpus: 2
-memory: 4GiB
-disk: 12GiB
+cpus: 8
+memory: 8GiB
+disk: 20GiB
 image: ubuntu-26.04-server-cloudimg-arm64 (release-20260720)
 host: Apple M3 Max, macOS 27.0.1, limactl 2.2.0
