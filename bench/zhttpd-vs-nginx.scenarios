@@ -1,0 +1,9 @@
+# zhttpd vs nginx size classes (bench/zhttpd_vs_nginx.py, bench/run.sh SCENARIOS_FILE).
+# name|scheme|keepalive(1/0)|connections|path|requests (keep-alive off only)
+# keep-alive runs: requests/s and latency; keep-alive off: new connections/s.
+http-1k-ka-c64|http|1|64|/static/1k.bin
+http-1k-noka-c64|http|0|64|/static/1k.bin|20000
+http-100k-ka-c64|http|1|64|/static/100k.bin
+http-100k-noka-c64|http|0|64|/static/100k.bin|10000
+http-10m-ka-c64|http|1|64|/static/10m.bin
+http-10m-noka-c64|http|0|64|/static/10m.bin|1000

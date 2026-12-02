@@ -1,0 +1,42 @@
+--- rep 1 zhttpd 16:22:21 load=0.25
+%CPU COMMAND
+ 8.3 python3
+ 0.4 lima-guestagent
+ 0.1 systemd
+ 0.1 containerd
+ 0.0 fwupd
+--- rep 1 nginx 16:25:17 load=0.42
+%CPU COMMAND
+ 0.5 lima-guestagent
+ 0.1 containerd
+ 0.1 systemd
+ 0.0 fwupd
+ 0.0 bash
+--- rep 2 nginx 16:28:24 load=0.31
+%CPU COMMAND
+ 0.5 lima-guestagent
+ 0.1 containerd
+ 0.0 systemd
+ 0.0 bash
+ 0.0 fwupd
+--- rep 2 zhttpd 16:31:33 load=0.38
+%CPU COMMAND
+ 0.6 lima-guestagent
+ 0.1 containerd
+ 0.0 systemd
+ 0.0 bash
+ 0.0 fwupd
+--- rep 3 zhttpd 16:34:40 load=0.39
+%CPU COMMAND
+ 0.6 lima-guestagent
+ 0.1 containerd
+ 0.0 bash
+ 0.0 systemd
+ 0.0 fwupd
+--- rep 3 nginx 16:37:48 load=0.34
+%CPU COMMAND
+ 0.7 lima-guestagent
+ 0.1 containerd
+ 0.0 bash
+ 0.0 systemd
+ 0.0 fwupd

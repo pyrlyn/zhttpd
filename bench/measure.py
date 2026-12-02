@@ -80,6 +80,7 @@ def main():
         for key in ('rss_kib', 'pss_kib'):
             memory['peak_' + key] = max(s[key] for s in samples)
             memory['median_' + key] = statistics.median(s[key] for s in samples)
+            memory['mean_' + key] = statistics.fmean(s[key] for s in samples)
     print(json.dumps({
         'elapsed': elapsed,
         'client_cpu_cores': (usage.ru_utime + usage.ru_stime) / elapsed,

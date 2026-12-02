@@ -1,0 +1,45 @@
+# zhttpd vs nginx benchmark (HTTP/1.1, 1 KiB / 100 KiB / 10 MiB)
+
+Run on 2026-12-02 in the Lima VM `zjit-bench` (2 vCPU, 4 GiB, Ubuntu 26.04, Linux 7.0).
+Summary, charts and conclusions: [README "Benchmarks"](../../README.md#benchmarks).
+
+## Files
+
+| file | content |
+|---|---|
+| `nginx.conf` | the rendered config; **the same file** was loaded by zhttpd (`-c`) and nginx (`-c`) |
+| `zhttpd-vs-nginx-{1k,100k,10m}.{png,svg}` | charts per size class (matplotlib, generated in the VM) |
+| `results.md` | full table: RPS, p50/p95/p99, connections/s, peak/avg RSS, CPU, per-CPU efficiency |
+| `results.csv`, `results.json` | per-scenario medians (`summary`) and every run (`runs`) |
+| `env.txt` | binaries, versions, sha256, harness parameters (written by `bench/run.sh`) |
+| `vm.txt` | guest kernel, OS, CPU, memory, sysctls and the Lima instance config |
+| `raw/` | the `bench/run.sh` result directory: oha JSON per run, `.err` sidecars with server CPU and RSS/PSS samples, `runs.csv`, `load.log`, server stdout, `zhttpd -t` output |
+
+`env.txt` prints the harness default `keepalive-off=12000` and the `leaders.toml` entry; the
+keep-alive-off request counts actually used are the 6th field of
+[`bench/zhttpd-vs-nginx.scenarios`](../../bench/zhttpd-vs-nginx.scenarios) (20000 / 10000 /
+1000), and only zhttpd and nginx were run.
+
+## Method
+
+- Harness: `bench/run.sh` with `SCENARIOS_FILE=bench/zhttpd-vs-nginx.scenarios`,
+  `SERVERS="zhttpd nginx"`, `WORKERS=1`, `SERVER_CPUS=0`, `LOAD_CPUS=1`, `DURATION=15`,
+  `WARMUP=3`, `REPS=3` (ABBA order). `bench/measure.py` samples the server process tree
+  every 50 ms (RSS and PSS from `/proc/<pid>/smaps_rollup`; peak and mean).
+- Keep-alive scenarios give requests/s and latency; keep-alive-off scenarios (one request
+  per new connection) give connections/s.
+- Values are medians over the 3 repetitions; peak RSS is the maximum over them.
+- `requests per server CPU-second` divides requests/s by the server's CPU use; it is the
+  fairer comparison because oha saturates its single CPU in every run.
+
+## Reproduce (inside a Linux aarch64 VM, 2 vCPU / 4 GiB)
+
+```bash
+python3 bench/zhttpd_vs_nginx.py setup   # apt build deps, Zig 0.17.1, OpenSSL 3.5.9, nghttp2,
+                                         # zhttpd ReleaseFast, nginx 1.30.8 from nginx.org, oha 1.16.0
+python3 bench/zhttpd_vs_nginx.py run     # bench/run.sh, then writes docs/benchmarks/
+python3 bench/zhttpd_vs_nginx.py report bench/results/<stamp>   # re-render only
+```
+
+Tools are installed under `~/zhttpd-bench-tools` in the guest. `run.sh` also refreshes
+`bench/RESULTS.md`; that file was left unchanged in this commit.
