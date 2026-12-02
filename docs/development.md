@@ -19,8 +19,12 @@
 | `src/server/proxy.zig` | HTTP upstream handling |
 | `src/server/tls.zig`, `aws_lc.c` | Nonblocking TLS and optional AWS-LC adapter |
 | `src/server/multiplex.zig`, `multiplex.c` | HTTP/2 and HTTP/3 stream transport |
+| `modules/quic/` | In-tree QUIC v1 / HTTP/3 / QPACK package (zquic) |
 | `modules/raft/`, `scripts/build-raft.sh` | Optional durable Raft companion, state machine, TLS API and committed metrics/config exports |
+| `modules/wsgi/server.py`, `src/wsgi.zig` | Optional WSGI FastCGI gateway and server adapter |
 | `src/load_balancer.zig`, `src/load_balancer/backend.c` | Independent load policy, one-hop redirect URLs and background shared metrics |
+| `src/websocket.zig`, `src/websocket_sdk.zig`, `src/websocket_c.zig` | WebSocket protocol and Zig/C/C++ SDK |
+| `src/acme.zig`, `src/config_watch.zig` | Let's Encrypt/lego issuance and configuration file watching |
 | `src/server/filecache.zig` | Open-file cache |
 | `src/os.zig`, `src/server/net.zig` | Platform and socket operations |
 | `tests/fixtures/` | nginx and Debian configuration fixtures |

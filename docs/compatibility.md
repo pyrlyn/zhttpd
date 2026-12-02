@@ -1,23 +1,28 @@
-# Адаптеры конфигурации
+# Configuration adapters
 
-Адаптеры читают исходные настройки и строят общую HTTP-модель. Они не запускают
-nginx/Apache/OpenLiteSpeed/Caddy и не загружают их плагины. Полной совместимости
-со всеми директивами этих серверов нет. Apache, OpenLiteSpeed и Caddy отклоняют
-неподдерживаемые директивы. nginx сохраняет исторический режим предупреждений;
-`--strict` превращает неизвестные/игнорируемые директивы в ошибки.
+[Documentation index](../README.md#documentation)
+
+The adapters read native settings and build the shared HTTP model. They do not
+run nginx, Apache, OpenLiteSpeed or Caddy, and they do not load those servers'
+plugins. There is no claim of complete directive-for-directive compatibility.
+Apache, OpenLiteSpeed and Caddy reject unsupported directives. nginx keeps its
+historical warning mode; `--strict` turns unknown or ignored nginx directives
+into errors.
 
 ## nginx
 
-Поддержаны существующие маршрутизация, статические файлы, proxy, access rules,
-rewrite, include, HTTP/2, QUIC listeners, TLS. Полный список: `zhttpd --directives`.
-`fastcgi_pass HOST:PORT` или имя upstream, `fastcgi_param NAME VALUE [if_not_empty]`,
-`fastcgi_index`, `fastcgi_read_timeout`, `fastcgi_intercept_errors` работают через
-общий FastCGI-модуль. Unix FastCGI и `fastcgi_split_path_info` оставляют location
-с безопасным ответом 502 и предупреждением.
+Supported coverage includes the existing routing, static files, proxy, access
+rules, rewrite, include, HTTP/2, QUIC listeners and TLS. The full table is
+`zhttpd --directives`.
+`fastcgi_pass HOST:PORT` or an upstream name, `fastcgi_param NAME VALUE [if_not_empty]`,
+`fastcgi_index`, `fastcgi_read_timeout` and `fastcgi_intercept_errors` go through
+the shared FastCGI module. Unix FastCGI and `fastcgi_split_path_info` leave the
+location with a safe 502 response and a warning.
 
-Журналы: `log_format`, `access_log`, `error_log`; наследование http/server/location;
-несколько access-файлов, уровни ошибок, `escape=default|json|none`, USR1.
-Условные, буферизованные, сжатые и syslog access-журналы отклоняются.
+Logging: `log_format`, `access_log`, `error_log`; http/server/location
+inheritance; multiple access files, error levels, `escape=default|json|none`,
+and USR1. Conditional, buffered, compressed and syslog access logs are
+rejected.
 
 ```nginx
 error_log stderr warn;
@@ -34,22 +39,24 @@ http {
 
 ## Apache HTTP Server
 
-Поддержаны ServerRoot, Listen, VirtualHost, ServerName/Alias, DocumentRoot,
-DirectoryIndex, ограниченные Directory/Location, Require all/ip, Options Indexes
-и FollowSymLinks, AllowOverride None, ограничения тела/keep-alive, SSL и Protocols,
-Include/IncludeOptional, ProxyPass с одним HTTP upstream, Alias.
-`Directory` принимает `/` или DocumentRoot. `.htaccess`, модули авторизации,
-RewriteRule и другие произвольные Apache-модули не исполняются.
+Supported coverage includes ServerRoot, Listen, VirtualHost, ServerName/Alias,
+DocumentRoot, DirectoryIndex, limited Directory/Location, Require all/ip,
+Options Indexes and FollowSymLinks, AllowOverride None, body and keep-alive
+limits, SSL and Protocols, Include/IncludeOptional, ProxyPass with a single
+HTTP upstream, and Alias.
+`Directory` accepts `/` or DocumentRoot. `.htaccess`, authorization modules,
+RewriteRule and other arbitrary Apache modules are not executed.
 
-Журналы: `LogFormat FORMAT NICKNAME`, `CustomLog FILE FORMAT|NICKNAME`,
-`TransferLog FILE`, `ErrorLog FILE`, `LogLevel LEVEL`. Форматы common/combined
-доступны без объявления. Поддерживаемые поля пользовательских форматов:
+Logging: `LogFormat FORMAT NICKNAME`, `CustomLog FILE FORMAT|NICKNAME`,
+`TransferLog FILE`, `ErrorLog FILE`, `LogLevel LEVEL`. The common and combined
+formats are available without a declaration. Supported custom-format fields:
 `%a`, `%h`, `%l`, `%u`, `%t`, `%r`, `%s`, `%>s`, `%b`, `%B`, `%m`, `%U`, `%H`,
 `%v`, `%V`, `%p`, `%{Header}i`, `%{Header}o`, `%%`.
-Условные поля/журналы, pipe, syslog и неизвестные поля отклоняются. DNS lookup
-для `%h` не выполняется; `%l`/`%u` — `-` (аутентификация не реализована).
-Значения экранируются общим безопасным текстовым форматом zhttpd; это не
-побайтовая копия вывода Apache. `%b` и `%B` выводят числовой размер, включая 0.
+Conditional fields/logs, pipes, syslog and unknown fields are rejected. `%h`
+does not perform a DNS lookup; `%l` and `%u` are `-` (authentication is not
+implemented). Values are escaped with zhttpd's shared safe text format; this is
+not a byte-for-byte copy of Apache output. `%b` and `%B` print a numeric size,
+including 0.
 
 ```apache
 Listen 127.0.0.1:8080
@@ -65,33 +72,35 @@ LogLevel warn
 
 ## OpenLiteSpeed
 
-Принимается нативный `httpd_config.conf`: virtualhost/vhRoot/configFile,
-listener/address/secure/map и отдельные vhost-файлы. В них поддержаны docRoot,
-vhDomain/vhAliases, indexFiles/autoIndex, статические context, vhssl и TLS 1.2/1.3.
-Работают `$SERVER_ROOT` и `$VH_ROOT`. Enterprise-конфиги в Apache-синтаксисе
-нужно импортировать через режим `apache`.
+The native `httpd_config.conf` is accepted: virtualhost/vhRoot/configFile,
+listener/address/secure/map and separate vhost files. Those files support
+docRoot, vhDomain/vhAliases, indexFiles/autoIndex, static contexts, vhssl and
+TLS 1.2/1.3. `$SERVER_ROOT` and `$VH_ROOT` work. Enterprise configs written in
+Apache syntax must be imported with `compatibility = "apache"`.
 
-Журналы `accesslog PATH { useServer 0; logFormat … }` и
-`errorlog PATH { useServer 0; logLevel … }` поддерживаются на уровне сервера и
-vhost. В настоящем файле поля разделяются переводами строк, а не `;`.
-`useServer 1` сохраняет унаследованные настройки. Поля logFormat совпадают с
-поддержанным набором Apache выше. Встроенная ротация, compressArchive, keepDays,
-rollingSize и расширенные logHeaders не имитируются и вызывают ошибку.
+`accesslog PATH { useServer 0; logFormat … }` and
+`errorlog PATH { useServer 0; logLevel … }` are supported at the server and
+vhost levels. In a real file the fields are separated by newlines, not `;`.
+`useServer 1` keeps the inherited settings. logFormat fields match the Apache
+set above. Built-in rotation, compressArchive, keepDays, rollingSize and
+extended logHeaders are not emulated and cause an error.
 
 ## Caddy
 
-Принимается Caddyfile: site blocks, http:// / https://, root, file_server
-(browse/index), respond, redir, один reverse_proxy, литеральные header, handle
-с точным путём или завершающей `*`, import файлов. TLS требует явных cert/key либо совпадения HTTPS-site с `[acme].domains` (или `domain`)
-в TOML-обёртке.
-Не поддерживаются Caddy JSON, API, placeholders, произвольные matchers/плагины
-и автоматический HTTPS самого Caddy. Общий ACME-модуль zhttpd работает во всех
-режимах через `[acme]` в TOML, включая Caddyfile и его import.
+A Caddyfile is accepted: site blocks, `http://` / `https://`, root, file_server
+(browse/index), respond, redir, a single reverse_proxy, literal header, handle
+with an exact path or a trailing `*`, and file imports. TLS requires an explicit
+cert/key pair or an HTTPS site that matches `[acme].domains` (or `domain`) in
+the TOML wrapper.
+Caddy JSON, the Caddy API, placeholders, arbitrary matchers/plugins and Caddy's
+own automatic HTTPS are not supported. zhttpd's shared ACME module works in
+every mode through `[acme]` in TOML, including a Caddyfile and its imports.
 
-Журналы: site `log` с `output stdout|stderr|file PATH` и `format json`.
-Записи используют **JSON-схему zhttpd**, описанную в configuration.md, а не полную
-структуру Caddy. Параметры ротации, фильтры, log_append, форматы console и сетевые
-writers отклоняются.
+Logging: site `log` with `output stdout|stderr|file PATH` and `format json`.
+Entries use the **zhttpd JSON schema** described in
+[configuration.md](configuration.md#logging), not Caddy's full structure.
+Rotation parameters, filters, log_append, console formats and network writers
+are rejected.
 
 ```caddyfile
 http://localhost:8080 {
@@ -104,80 +113,84 @@ http://localhost:8080 {
 }
 ```
 
-Справочники исходных форматов:
+Upstream format references:
 [Apache logs](https://httpd.apache.org/docs/2.4/mod/mod_log_config.html),
 [OpenLiteSpeed logs](https://docs.openlitespeed.org/config/logs/),
 [Caddy log](https://caddyserver.com/docs/caddyfile/directives/log).
 
-## Общий автоматический ACME
+## Shared automatic ACME
 
-Для любого адаптера `[acme]` или `[[acme.certificates]]` в `config.toml` включает выпуск и обновление
-через Let's Encrypt/lego. HTTP-01 поддерживает несколько доменов, DNS-01 —
-также wildcard. Укажите HTTPS listener и имена управляемых доменов в исходном
-формате; ручные certificate/key можно опустить. Общий SAN-сертификат либо отдельные SNI-сертификаты назначаются
-совпавшим хостам. В одном виртуальном хосте можно использовать несколько
-сертификатов; точное имя приоритетнее wildcard. У каждой записи свой DNS-провайдер,
-`dns_env_file` и расписание продления. Каждый alias должен покрываться одним из
-назначенных сертификатов. Остальные
-виртуальные хосты используют свои сертификаты. Примеры и правила приоритета —
-в [конфигурации ACME](configuration.md#автоматический-lets-encrypt).
+For any adapter, `[acme]` or `[[acme.certificates]]` in `config.toml` enables
+issuance and renewal through Let's Encrypt/lego. HTTP-01 supports several
+domains; DNS-01 also supports wildcards. Set an HTTPS listener and the managed
+domain names in the native format; manual certificate/key paths can be omitted.
+A shared SAN certificate or separate SNI certificates are assigned to matching
+hosts. One virtual host can use several certificates; an exact name takes
+priority over a wildcard. Each record has its own DNS provider, `dns_env_file`
+and renewal schedule. Every alias must be covered by one of the assigned
+certificates. Other virtual hosts keep their own certificates. Examples and
+priority rules are in [ACME configuration](configuration.md#automatic-lets-encrypt).
 
-### ACME и reload
+### ACME and reload
 
-Во всех режимах совместимости изменения доменов, SAN и отдельных сертификатов
-Let's Encrypt применяются через `SIGHUP` / `-s reload` без перезапуска master.
-Обновите TOML и нативные виртуальные хосты совместно. До завершения выпуска новых
-сертификатов работает прежняя конфигурация; ошибка сохраняет её целиком.
-Удалённые записи перестают участвовать в SNI и продлении, файлы остаются в кеше.
-Порядок применения, повторный reload и ограничения HTTP-01 описаны в
-[руководстве конфигурации](configuration.md#добавление-и-удаление-через-reload).
+In every compatibility mode, changes to Let's Encrypt domains, SANs and
+separate certificates are applied with `SIGHUP` / `-s reload` without restarting
+the master. Update the TOML and the native virtual hosts together. Until new
+certificates have been issued, the previous configuration stays in service; a
+failure keeps it in full. Removed records leave SNI and renewal, but their
+files remain in the cache. Application order, repeated reloads and HTTP-01
+limits are in [the configuration guide](configuration.md#adding-and-removing-certificates-with-reload).
 
-### Автоматическое применение изменений
+### Automatic application of changes
 
-`server.auto_reload` по умолчанию включён: изменения TOML, основного нативного
-конфига, nginx/Apache include, OpenLiteSpeed configFile и Caddy import автоматически
-запускают безопасный reload. Добавление/удаление glob-совпадений тоже отслеживается.
-Прямой запуск нативного файла поддерживается. Ошибка сохраняет рабочую конфигурацию;
-исправление конфигурационного файла вызывает следующую попытку.
-[Настройки наблюдения](configuration.md#автоматический-reload).
+`server.auto_reload` is on by default: changes to the TOML, the main native
+config, nginx/Apache includes, OpenLiteSpeed configFile and Caddy imports
+trigger a safe reload. Adding or removing glob matches is also watched. Starting
+directly from a native file is supported. A failure keeps the working
+configuration; fixing the configuration file starts the next attempt.
+See [watch settings](configuration.md#automatic-reload).
 
-Ручные сертификаты/ключи TLS, файлы паролей, все ACME SNI-пары и `dns_env_file` входят в тот же
-список наблюдения. Новая пара проверяется перед переключением workers; ошибка
-сохраняет действующий HTTPS. Изменение DNS env-файла запускает проверку только
-связанных сертификатов, с сохранением сроков остальных записей.
-[Ротация TLS и credentials](configuration.md#сертификаты-ключи-и-dns-credentials).
+Manual TLS certificates/keys, password files, every ACME SNI pair and
+`dns_env_file` belong to the same watch list. A new pair is validated before
+workers are switched; a failure keeps the working HTTPS. A change to a DNS env
+file starts a check of only the related certificates and leaves the schedules
+of the other records alone.
+See [TLS and credential rotation](configuration.md#certificates-keys-and-dns-credentials).
 
-### Пароли зашифрованных PEM-ключей
+### Passwords for encrypted PEM keys
 
-Общий `[tls] password_file` в `config.toml` поддерживается во всех пяти режимах.
-В `self` его можно переопределить через `[http.tls] password_file`; в nginx — через
-`ssl_password_file` в `http`/`server`, также при прямом запуске нативного файла.
-Для Apache, OpenLiteSpeed и Caddy используется TOML-обёртка. Файл может содержать
-несколько паролей для разных SNI-ключей, по одному на строку. Его изменение
-вызывает безопасный reload; неверный пароль сохраняет работающий HTTPS.
-[Формат, приоритеты и ротация](configuration.md#зашифрованные-приватные-pem-ключи).
+The shared `[tls] password_file` in `config.toml` is supported in all five
+modes. In `self` it can be overridden with `[http.tls] password_file`; in nginx,
+with `ssl_password_file` in `http`/`server`, including a direct native file.
+Apache, OpenLiteSpeed and Caddy use the TOML wrapper. The file may contain
+several passwords for different SNI keys, one per line. Changing it triggers a
+safe reload; a wrong password keeps working HTTPS.
+See [format, priority and rotation](configuration.md#encrypted-private-pem-keys).
 
-Индивидуальные файлы для ручных SNI-ключей задаются через `[[tls.certificates]]`
-(`key`, `password_file`); для Let's Encrypt — полем `password_file` внутри
-`[[acme.certificates]]`. Обе формы работают во всех пяти режимах и имеют приоритет
-над общим паролем. Перестановка записей не меняет привязку; ошибка любой пары
-сохраняет действующую конфигурацию. Используемые файлы автоматически отслеживаются.
+Per-key files for manual SNI keys are set with `[[tls.certificates]]`
+(`key`, `password_file`); for Let's Encrypt, with `password_file` inside
+`[[acme.certificates]]`. Both forms work in all five modes and take priority
+over the shared password. Reordering records does not change the binding; a
+failure of any pair keeps the working configuration. The files in use are
+watched automatically.
 
-`encrypt_key = true` и собственный `password_file` в `[acme]` / `[[acme.certificates]]`
-включают автоматическое шифрование ключей при выпуске и продлении во всех режимах.
-Lego работает во временном каталоге, затем проверенная пара публикуется атомарно;
-ошибка сохраняет прежние файлы и TLS. Изменение индивидуального файла пароля
-автоматически перешифровывает соответствующий ключ локально, без вызова lego и
-выпуска нового сертификата, затем выполняет безопасный reload. Новый пароль
-помещается первой строкой, старый сохраняется второй до успешного reload.
-После успешного reload старые зашифрованные поколения удаляются по журналу;
-прерванная очистка продолжается при следующей успешной активации. Отложенные
-операции автоматически повторяются с задержкой до 30 секунд без ручного reload,
-в том числе при `auto_reload = false`. Ошибка одной записи не блокирует остальные. Текущее
-поколение и поколения с активными ручными TLS-ссылками сохраняются. Механизм
-одинаков для всех пяти режимов и независим для каждой SNI-записи.
-Существующий незашифрованный кеш мигрирует локально без lego и перевыпуска.
-Исходные файлы выбранной записи удаляются после успешной активации конфигурации;
-ошибки reload, изменённые файлы и активные ручные TLS-ссылки откладывают очистку.
-Миграция и восстановление прерванной очистки одинаковы во всех пяти режимах.
-[Настройки шифрования](configuration.md#автоматическое-шифрование-ключей-lets-encrypt).
+`encrypt_key = true` and a dedicated `password_file` in `[acme]` /
+`[[acme.certificates]]` turn on automatic key encryption at issuance and
+renewal in every mode. Lego runs in a temporary directory, then the verified
+pair is published atomically; a failure keeps the previous files and TLS.
+Changing a per-record password file re-encrypts that key locally, without
+calling lego or issuing a new certificate, then performs a safe reload. The
+new password is written as the first line and the old one is kept as the
+second until reload succeeds. After a successful reload, old encrypted
+generations are removed from the journal; an interrupted cleanup continues at
+the next successful activation. Deferred operations are retried automatically
+with a delay of up to 30 seconds without a manual reload, including when
+`auto_reload = false`. A failure of one record does not block the others. The
+current generation and generations with active manual TLS references are kept.
+The mechanism is the same in all five modes and is independent for each SNI
+record. An existing unencrypted cache is migrated locally without lego or
+reissuance. Source files of the selected record are removed after the
+configuration is activated successfully; reload errors, files that changed,
+and active manual TLS references defer cleanup. Migration and recovery of an
+interrupted cleanup are the same in all five modes.
+See [encryption settings](configuration.md#automatic-encryption-of-lets-encrypt-keys).
