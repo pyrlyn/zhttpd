@@ -33,7 +33,6 @@ ZIG_VERSION = '0.17.1'
 OHA_VERSION = '1.16.0'
 SERVERS = ('zhttpd', 'nginx')
 SIZES = {'1k': '1 KiB', '100k': '100 KiB', '10m': '10 MiB'}
-COLORS = {'zhttpd': '#f7a41d', 'nginx': '#009639'}
 
 
 def sh(*cmd, cwd=None, env=None):
@@ -71,7 +70,7 @@ def setup():
     p = paths()
     jobs = str(os.cpu_count() or 2)
     sh('sudo', 'apt-get', 'install', '-y', '--no-install-recommends', 'build-essential', 'cmake',
-       'curl', 'xz-utils', 'perl', 'python3-matplotlib', 'libpcre2-dev', 'zlib1g-dev')
+       'curl', 'xz-utils', 'perl', 'libpcre2-dev', 'zlib1g-dev')
     if not p['zig'].exists():
         tar = fetch(f'https://ziglang.org/download/{ZIG_VERSION}/zig-aarch64-linux-{ZIG_VERSION}.tar.xz',
                     TOOLS / f'zig-{ZIG_VERSION}.tar.xz')
@@ -252,45 +251,10 @@ def write_table(summary):
 
 
 def charts(summary):
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    plt.rcParams.update({'svg.hashsalt': 'zhttpd', 'font.size': 9})
-    for size, label in SIZES.items():
-        fig, ax = plt.subplots(2, 2, figsize=(10, 7))
-        fig.suptitle(f'zhttpd vs nginx {NGINX_VERSION}: {label} static file, HTTP/1.1, 64 connections '
-                     '(Lima VM, 2 vCPU / 4 GiB)')
-
-        def bars(a, groups, key_of, title, unit, fmt):
-            width = 0.38
-            for i, server in enumerate(SERVERS):
-                vals = []
-                for g in groups:
-                    s = get(summary, size, g[1], server)
-                    vals.append(s[g[2]] if s else 0)
-                xs = [j + (i - 0.5) * width for j in range(len(groups))]
-                b = a.bar(xs, vals, width, label=server, color=COLORS[server])
-                a.bar_label(b, labels=[fmt.format(v) for v in vals], fontsize=7, padding=2)
-            a.set_xticks(range(len(groups)), [g[0] for g in groups])
-            a.set_title(title)
-            a.set_ylabel(unit)
-            a.margins(y=0.18)
-            a.legend(fontsize=8)
-
-        bars(ax[0][0], [('keep-alive', True, 'rps')], None, 'Throughput (higher is better)',
-             'requests/s', '{:,.0f}')
-        bars(ax[0][1], [('p50', True, 'p50_ms'), ('p95', True, 'p95_ms'), ('p99', True, 'p99_ms')], None,
-             'Latency, keep-alive (lower is better)', 'ms', '{:.2f}')
-        bars(ax[1][0], [('keep-alive off', False, 'rps')], None,
-             'New connections/s, 1 request each (higher is better)', 'connections/s', '{:,.0f}')
-        bars(ax[1][1], [('peak, keep-alive', True, 'peak_rss_mib'), ('avg, keep-alive', True, 'mean_rss_mib'),
-                        ('peak, no keep-alive', False, 'peak_rss_mib'), ('avg, no keep-alive', False, 'mean_rss_mib')],
-             None, 'Server RSS under load (lower is better)', 'MiB', '{:.1f}')
-        fig.tight_layout()
-        for ext in ('png', 'svg'):
-            fig.savefig(DOCS / f'zhttpd-vs-nginx-{size}.{ext}', dpi=130 if ext == 'png' else None,
-                        metadata={'Date': None} if ext == 'svg' else None)
-        plt.close(fig)
+    # One chart per size class (SVG + PNG) with the pyrlyn-charts library; see docs/benchmarks/charts/.
+    sys.path.insert(0, str(DOCS / 'charts'))
+    import zhttpd_charts
+    zhttpd_charts.main([])
 
 
 if __name__ == '__main__':
