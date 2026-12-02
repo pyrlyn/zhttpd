@@ -38,6 +38,21 @@ pub fn write(fd: c_int, buf: []const u8) Io {
     }
 }
 
+/// write() for bytes that more output follows at once (a response head before
+/// its file body): TCP holds the partial segment until the next send, so the
+/// client is not woken for the head alone. Only Linux has MSG_MORE.
+pub fn writeMore(fd: c_int, buf: []const u8) Io {
+    if (comptime builtin.os.tag != .linux) return write(fd, buf);
+    while (true) {
+        const n = c.send(fd, buf.ptr, buf.len, std.os.linux.MSG.MORE);
+        if (n >= 0) return .{ .ok = @intCast(n) };
+        const e = errno();
+        if (e == @backingInt(c.E.INTR)) continue;
+        if (isAgain(e)) return .again;
+        return .{ .err = e };
+    }
+}
+
 pub fn writev(fd: c_int, iov: []const c.iovec_const) Io {
     while (true) {
         const n = c.writev(fd, iov.ptr, @intCast(iov.len));
@@ -74,6 +89,17 @@ pub fn sendFile(sock: c_int, file: c_int, off: u64, len: u64) Io {
     }
 }
 
+/// Whether a socket whose last send came up short can take more right now.
+/// When it cannot, the kernel has armed the next edge-triggered writable event
+/// (poll marks the socket as waiting for space), so the caller may just wait.
+/// Elsewhere this is always true: the next send reports EAGAIN itself.
+pub fn writable(fd: c_int) bool {
+    if (comptime builtin.os.tag != .linux) return true;
+    var p = [1]c.pollfd{.{ .fd = fd, .events = c.POLL.OUT, .revents = 0 }};
+    // Errors and hangups count as writable: the next send reports them.
+    return c.poll(&p, 1, 0) != 0;
+}
+
 pub fn pread(fd: c_int, buf: []u8, off: u64) isize {
     return c.pread(fd, buf.ptr, buf.len, @intCast(off));
 }
@@ -94,6 +120,22 @@ pub fn setInt(fd: c_int, level: i32, opt: u32, v: c_int) bool {
 
 pub fn setNoDelay(fd: c_int) void {
     _ = setInt(fd, c.IPPROTO.TCP, c.TCP.NODELAY, 1);
+}
+
+/// Set TCP_NODELAY on a listening socket for the sockets accepted from it.
+/// Only Linux is known to copy it; false means each connection must be set.
+pub fn inheritNoDelay(lfd: c_int, on: bool) bool {
+    if (comptime builtin.os.tag != .linux) return false;
+    return setInt(lfd, c.IPPROTO.TCP, c.TCP.NODELAY, @intFromBool(on));
+}
+
+/// Hold partial segments until the socket is closed or shut down, so the
+/// last bytes of a response leave in the segment that carries the FIN and the
+/// peer wakes once for both. Elsewhere the equivalent option does not flush
+/// on close the same way, so only Linux gets it.
+pub fn corkUntilClose(fd: c_int) void {
+    if (comptime builtin.os.tag != .linux) return;
+    _ = setInt(fd, c.IPPROTO.TCP, c.TCP.CORK, 1);
 }
 
 pub fn setNoSigpipe(fd: c_int) void {
@@ -147,6 +189,14 @@ pub fn localAddr(fd: c_int) Addr {
     var len: c.socklen_t = @sizeOf(SockAddr);
     if (c.getsockname(fd, &sa.any, &len) != 0) return .{};
     return fromSockAddr(&sa);
+}
+
+/// `known`, or the socket's own address while `known` is still the wildcard
+/// its listener is bound to (see `Conn.init`).
+pub fn resolveLocal(fd: c_int, known: Addr) Addr {
+    if (fd < 0 or !known.isWildcard()) return known;
+    const a = localAddr(fd);
+    return if (a.isWildcard()) known else a;
 }
 
 pub const ListenError = error{ Socket, Bind, Listen };
@@ -213,10 +263,16 @@ pub fn accept(lfd: c_int) union(enum) { ok: Accepted, again, err: c_int } {
     var sa: SockAddr = undefined;
     var len: c.socklen_t = @sizeOf(SockAddr);
     while (true) {
-        const fd = c.accept(lfd, &sa.any, &len);
+        // accept4 sets both flags in the same call: three fcntl() fewer per connection.
+        const fd = if (comptime builtin.os.tag == .linux)
+            c.accept4(lfd, &sa.any, &len, c.SOCK.NONBLOCK | c.SOCK.CLOEXEC)
+        else
+            c.accept(lfd, &sa.any, &len);
         if (fd >= 0) {
-            setCloexec(fd);
-            _ = setNonblock(fd);
+            if (comptime builtin.os.tag != .linux) {
+                setCloexec(fd);
+                _ = setNonblock(fd);
+            }
             setNoSigpipe(fd);
             return .{ .ok = .{ .fd = fd, .peer = fromSockAddr(&sa) } };
         }

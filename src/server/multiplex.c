@@ -9,7 +9,6 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
-#include <sys/mman.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <stdint.h>
@@ -19,10 +18,7 @@
 #include <stdio.h>
 #include <ctype.h>
 
-int zhttp_tx_attached(SSL *ssl); /* tls_tx.c */
-int zhttp_tx_ready(SSL *ssl);
-void zhttp_tx_prepare_write(SSL *ssl);
-int zhttp_tx_seal_frame(SSL *ssl, const uint8_t *head, size_t hn, const uint8_t *data, size_t n);
+#include "tls_tx.h"
 
 #define STREAMS 32
 /* Until the client acknowledges SETTINGS it may send the default 65535-byte
@@ -60,9 +56,7 @@ struct stream {
     uint64_t file_offset, file_left;
     size_t file_sent;
     /* Read-only window of the borrowed file, sealed straight into TLS records. */
-    uint8_t *map;
-    uint64_t map_off;
-    size_t map_len;
+    zhttp_map map;
     char method[32], authority[1024], content_length[32], path[8193];
 };
 struct session {
@@ -92,35 +86,10 @@ static _Thread_local stream *stream_cache;
 static _Thread_local unsigned cached_streams, active_sessions;
 static _Thread_local size_t cached_output_bytes;
 
-#define MAP_WINDOW ((size_t)4 << 20)
-static void unmap_file(stream *p) {
-#ifdef __linux__
-    if (p->map) munmap(p->map, p->map_len);
-#endif
-    p->map = NULL; p->map_len = 0;
-}
-/* The mapping outlives a close of the descriptor, so ownership of the window
- * stays with the stream. NULL selects the pread path. */
+static void unmap_file(stream *p) { zhttp_unmap_file(&p->map); }
+/* NULL selects the pread path. */
 static const uint8_t *map_file(stream *p, size_t n) {
-#ifdef __linux__
-    uint64_t at = p->file_offset;
-    if (p->map && at >= p->map_off && at + n <= p->map_off + p->map_len)
-        return p->map + (at - p->map_off);
-    unmap_file(p);
-    static size_t page;
-    if (!page) page = (size_t)sysconf(_SC_PAGESIZE);
-    uint64_t start = at & ~(uint64_t)(page - 1);
-    uint64_t want = at - start + p->file_left;
-    size_t len = want < MAP_WINDOW ? (size_t)want : MAP_WINDOW;
-    if (at - start + n > len) return NULL;
-    void *m = mmap(NULL, len, PROT_READ, MAP_SHARED | MAP_POPULATE, p->file_fd, (off_t)start);
-    if (m == MAP_FAILED) return NULL;
-    p->map = m; p->map_off = start; p->map_len = len;
-    return p->map + (at - start);
-#else
-    (void)p; (void)n;
-    return NULL;
-#endif
+    return zhttp_map_file(&p->map, p->file_fd, p->file_offset, p->file_left, n);
 }
 static void free_stream(stream *p) {
     unmap_file(p);

@@ -82,8 +82,9 @@ small = ("<!DOCTYPE html>\n<html>\n<head>\n<title>Welcome</title>\n</head>\n<bod
 open(os.path.join(d, "small.html"), "w").write(small[:612].ljust(612))
 for name, size in (("medium.bin", 64 * 1024), ("large.bin", 1024 * 1024),
                    ("huge.bin", 100 * 1024 * 1024),
-                   # size classes for bench/zhttpd_vs_nginx.py (1 KiB / 100 KiB / 10 MiB)
-                   ("1k.bin", 1024), ("100k.bin", 100 * 1024), ("10m.bin", 10 * 1024 * 1024)):
+                   # size classes for bench/zhttpd_vs_nginx.py (1 KiB / 100 KiB / 1 MiB / 10 MiB)
+                   ("1k.bin", 1024), ("100k.bin", 100 * 1024), ("1m.bin", 1024 * 1024),
+                   ("10m.bin", 10 * 1024 * 1024)):
     p = os.path.join(d, name)
     if not os.path.exists(p) or os.path.getsize(p) != size:
         with open(p, "wb") as f:

@@ -32,7 +32,7 @@ NGINX_VERSION = os.environ.get('NGINX_VERSION', '1.30.8')  # nginx.org stable, 2
 ZIG_VERSION = '0.17.1'
 OHA_VERSION = '1.16.0'
 SERVERS = ('zhttpd', 'nginx')
-SIZES = {'1k': '1 KiB', '100k': '100 KiB', '10m': '10 MiB'}
+SIZES = {'1k': '1 KiB', '100k': '100 KiB', '1m': '1 MiB', '10m': '10 MiB'}
 
 
 def sh(*cmd, cwd=None, env=None):
@@ -83,8 +83,10 @@ def setup():
         sh('tar', '-xzf', ROOT / 'deps' / 'openssl-3.5.9.tar.gz', '-C', TOOLS)
         for patch in sorted((ROOT / 'deps' / 'patches').glob('openssl-*.patch')):
             sh('patch', '-N', '-p1', '-i', patch, cwd=src)
-        sh('perl', './Configure', 'no-shared', 'no-tests', 'no-docs', f'--prefix={p["openssl"]}',
-           '--libdir=lib', '-ffunction-sections', '-fdata-sections', cwd=src)
+        # enable-ktls: zhttpd seals TLS records itself through OpenSSL's kTLS
+        # hand-off (src/server/tls_tx.c); nginx links the same build.
+        sh('perl', './Configure', 'no-shared', 'no-tests', 'no-docs', 'enable-ktls',
+           f'--prefix={p["openssl"]}', '--libdir=lib', '-ffunction-sections', '-fdata-sections', cwd=src)
         sh('make', f'-j{jobs}', cwd=src)
         sh('make', 'install_sw', cwd=src)
     if not (p['http_deps'] / 'lib' / 'libnghttp2.a').exists():

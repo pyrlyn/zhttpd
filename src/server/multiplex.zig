@@ -16,7 +16,6 @@ extern "c" fn zhttp_h2_new(*tls.SSL, *anyopaque, Open, Drive, Drive, *const net.
 extern "c" fn zhttp_h2_drive(*anyopaque) c_int;
 extern "c" fn zhttp_h2_free(*anyopaque) void;
 extern "c" fn zhttp_h2_streams(*anyopaque) c_uint;
-extern "c" fn zhttp_tx_attach(*tls.SSL) c_int;
 extern "c" fn zhttp_stream_read(*anyopaque, [*]u8, usize) isize;
 extern "c" fn zhttp_stream_write(*anyopaque, [*]const u8, usize) isize;
 extern "c" fn zhttp_stream_finish(*anyopaque, c_int) void;
@@ -92,17 +91,12 @@ pub fn sendFile(stream: *anyopaque, protocol: u8, fd: c_int, offset: u64, remain
     const n = zhttp_stream_file(stream, fd, offset, remaining);
     return if (n > 0) .{ .ok = @intCast(n) } else if (n == -1) .again else .{ .err = 0 };
 }
-/// Seal HTTP/2 output records in userspace (tls_tx.c). Must run before the
-/// application write keys exist, i.e. during ALPN selection.
-pub fn attachTx(ssl: *tls.SSL) void {
-    if (enabled) _ = zhttp_tx_attach(ssl);
-}
 pub fn startH2(cn: *Conn) bool {
     if (!enabled) return false;
     var peer: net.SockAddr = undefined;
     var local: net.SockAddr = undefined;
     _ = net.toSockAddr(cn.peer, &peer);
-    _ = net.toSockAddr(cn.local, &local);
+    _ = net.toSockAddr(cn.localAddr(), &local);
     cn.multiplex = zhttp_h2_new(cn.ssl.?, cn, openH2, driveRequest, closeRequest, &peer, &local) orelse return false;
     return true;
 }

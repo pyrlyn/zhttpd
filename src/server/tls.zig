@@ -28,11 +28,15 @@ const buffer_pool = struct {
     /// OpenSSL's handshake write buffers (BIO_f_buffer). Left to malloc, each
     /// handshake leaves a hole of this size behind the connection's own state.
     const handshake_io = 4096;
-    /// blocks past these are returned to the system as soon as they are freed
+    /// blocks past these are returned to the system once they sit unused
     const kept = 4;
     var installed = false;
     var base: usize = 0;
     var free_blocks: [count / 64]std.atomic.Value(u64) = @splat(.init(0));
+    /// Blocks past `kept` whose pages may be resident, and those handed out
+    /// since the last `trim`.
+    var resident_blocks: [count / 64]std.atomic.Value(u64) = @splat(.init(0));
+    var recent_blocks: [count / 64]std.atomic.Value(u64) = @splat(.init(0));
 
     extern "c" fn CRYPTO_set_mem_functions(
         m: *const fn (usize, ?[*:0]const u8, c_int) callconv(.c) ?*anyopaque,
@@ -46,11 +50,29 @@ const buffer_pool = struct {
     }
 
     fn release(i: usize) void {
+        _ = free_blocks[i / 64].fetchOr(@as(u64, 1) << @intCast(i % 64), .release);
+    }
+
+    /// Returns the pages of free blocks that nothing used since the previous
+    /// call. Dropping them on every free instead costs a new connection ten
+    /// madvise() calls and a page fault for each page it then touches again.
+    fn trim() void {
         // The kernel drops whole pages: with pages that do not divide a block
         // that would reach into its neighbours, so those blocks stay resident.
-        if (i >= kept and block % std.heap.pageSize() == 0)
-            _ = std.c.madvise(@ptrFromInt(base + i * block), block, 4); // MADV_DONTNEED
-        _ = free_blocks[i / 64].fetchOr(@as(u64, 1) << @intCast(i % 64), .release);
+        if (base == 0 or block % std.heap.pageSize() != 0) return;
+        for (&free_blocks, &resident_blocks, &recent_blocks, 0..) |*free_word, *resident, *recent, w| {
+            const used = recent.swap(0, .acq_rel);
+            var idle = (resident.fetchOr(used, .acq_rel) | used) & ~used & free_word.load(.acquire);
+            while (idle != 0) : (idle &= idle - 1) {
+                const bit = idle & (~idle +% 1);
+                // Taken as an allocation would take it: nobody may be handed
+                // the block while its pages go away.
+                if (free_word.fetchAnd(~bit, .acq_rel) & bit == 0) continue;
+                _ = resident.fetchAnd(~bit, .release);
+                _ = std.c.madvise(@ptrFromInt(base + (w * 64 + @ctz(bit)) * block), block, 4); // MADV_DONTNEED
+                _ = free_word.fetchOr(bit, .release);
+            }
+        }
     }
 
     fn alloc(n: usize, _: ?[*:0]const u8, _: c_int) callconv(.c) ?*anyopaque {
@@ -59,8 +81,13 @@ const buffer_pool = struct {
                 var spare = word.load(.acquire);
                 while (spare != 0) {
                     // lowest block first: a quiet worker keeps reusing the same few
-                    spare = word.cmpxchgWeak(spare, spare & (spare - 1), .acquire, .acquire) orelse
-                        return @ptrFromInt(base + (w * 64 + @ctz(spare)) * block);
+                    spare = word.cmpxchgWeak(spare, spare & (spare - 1), .acquire, .acquire) orelse {
+                        const i = w * 64 + @ctz(spare);
+                        const bit = @as(u64, 1) << @intCast(i % 64);
+                        if (i >= kept and recent_blocks[w].load(.monotonic) & bit == 0)
+                            _ = recent_blocks[w].fetchOr(bit, .release);
+                        return @ptrFromInt(base + i * block);
+                    };
                 }
             }
         }
@@ -102,6 +129,13 @@ pub fn enableBufferPool() void {
     const region = std.heap.page_allocator.alloc(u8, buffer_pool.count * buffer_pool.block) catch return;
     buffer_pool.base = @intFromPtr(region.ptr);
     for (&buffer_pool.free_blocks) |*word| word.store(std.math.maxInt(u64), .release);
+}
+
+/// Returns pool memory that the last burst of handshakes no longer uses.
+/// Meant for a worker's periodic housekeeping.
+pub fn trimBufferPool() void {
+    if (!enabled or aws_lc or builtin.os.tag != .linux) return;
+    buffer_pool.trim();
 }
 
 pub const SSL_CTX = opaque {};
@@ -197,6 +231,18 @@ extern "c" fn SSL_CTX_set_alpn_select_cb(ctx: *SSL_CTX, cb: *const fn (*SSL, *[*
 extern "c" fn SSL_get0_alpn_selected(ssl: *const SSL, data: *[*]const u8, len: *c_uint) void;
 extern "c" fn SSL_get_SSL_CTX(ssl: *const SSL) *SSL_CTX;
 
+/// tls_tx.c seals TLS 1.3 records in userspace. It is built with the HTTP/2
+/// module and does nothing unless OpenSSL has kTLS support (Linux).
+const tx = struct {
+    const linked = build_options.http;
+    extern "c" fn zhttp_tx_attach(ssl: *SSL, hold: c_int) c_int;
+    extern "c" fn zhttp_tx_sealing(ssl: *SSL) c_int;
+    extern "c" fn zhttp_tx_prepare_write(ssl: *SSL) void;
+    extern "c" fn zhttp_tx_send_file(ssl: *SSL, head: [*]const u8, hn: usize, fd: c_int, off: u64, left: u64, want: usize) isize;
+    extern "c" fn zhttp_tx_end_file(ssl: *SSL) void;
+    extern "c" fn zhttp_tx_flush(ssl: *SSL) c_int;
+};
+
 pub fn isH2(ssl: *SSL) bool {
     var data: [*]const u8 = undefined;
     var len: c_uint = 0;
@@ -225,7 +271,8 @@ fn alpn(ssl: *SSL, out: *[*]const u8, outlen: *u8, input: [*]const u8, len: c_ui
             if (std.mem.eql(u8, input[i .. i + n], protocol_name)) {
                 out.* = input + i;
                 outlen.* = n;
-                if (std.mem.eql(u8, protocol_name, "h2")) @import("multiplex.zig").attachTx(ssl);
+                // HTTP/2 holds its records until the end of a turn.
+                if (tx.linked and std.mem.eql(u8, protocol_name, "h2")) _ = tx.zhttp_tx_attach(ssl, 1);
                 return SSL_TLSEXT_ERR_OK;
             }
             i += n;
@@ -493,6 +540,9 @@ fn sniCallback(ssl: *SSL, alert: *c_int, arg: ?*anyopaque) callconv(.c) c_int {
     var hb: [256]u8 = undefined;
     const srv = router.selectServer(tbl.listen, localOf(ssl, tbl.listen), name, &caps, &hb);
     if (srv.tls.reject_handshake) return SSL_TLSEXT_ERR_ALERT_FATAL;
+    // The record BIO must be in place before the application keys exist, and
+    // this callback also runs for a client that sends neither SNI nor ALPN.
+    if (tx.linked and !tbl.listen.opts.quic) _ = tx.zhttp_tx_attach(ssl, 0);
     var best: ?*SSL_CTX = null;
     var rank: u8 = 0;
     if (name) |n| for (tbl.managed) |managed| {
@@ -683,9 +733,52 @@ pub fn read(ssl: *SSL, buf: []u8) IoResult {
 
 pub fn write(ssl: *SSL, buf: []const u8) IoResult {
     if (!aws_lc) ERR_clear_error();
+    if (tx.linked) tx.zhttp_tx_prepare_write(ssl);
     const r = SSL_write(ssl, buf.ptr, @intCast(@min(buf.len, std.math.maxInt(c_int))));
     if (r > 0) return .{ .ok = @intCast(r) };
     return classify(ssl, r);
+}
+
+/// Whether tls_tx.c seals this connection's records. Nothing may then be
+/// pushed above the write BIO (`bufferWrites`): it takes one record per write.
+pub fn sealsRecords(ssl: *SSL) bool {
+    return tx.linked and tx.zhttp_tx_sealing(ssl) != 0;
+}
+
+pub const Sealed = union(enum) { ok: usize, again, err, unsupported };
+
+/// A longer head would crowd the file out of the record they share.
+pub const sealed_head_max = 4096;
+
+/// Encrypts `want` file bytes at `off` straight from the page cache: no read
+/// and no plaintext copy. `left` bytes of the response's range remain from
+/// `off`. `head` (at most `sealed_head_max` bytes) is sent ahead of them in
+/// the same write, and is taken whenever file bytes are. `unsupported` leaves
+/// both to `write`. Taken bytes may still be held: the response is complete
+/// once `flushSealed` succeeds.
+pub fn sealFile(ssl: *SSL, head: []const u8, fd: c_int, off: u64, left: u64, want: usize) Sealed {
+    if (!tx.linked) return .unsupported;
+    const n = tx.zhttp_tx_send_file(ssl, head.ptr, head.len, fd, off, left, want);
+    if (n > 0) return .{ .ok = @intCast(n) };
+    return switch (n) {
+        0 => .again,
+        -2 => .unsupported,
+        else => .err,
+    };
+}
+
+/// Ends the response that `sealFile` was sending, complete or not.
+pub fn endSealedFile(ssl: *SSL) void {
+    if (tx.linked) tx.zhttp_tx_end_file(ssl);
+}
+
+pub fn flushSealed(ssl: *SSL) IoResult {
+    if (!tx.linked) return .{ .ok = 0 };
+    return switch (tx.zhttp_tx_flush(ssl)) {
+        1 => .{ .ok = 0 },
+        0 => .want_write,
+        else => .err,
+    };
 }
 
 fn classify(ssl: *SSL, r: c_int) IoResult {
@@ -769,6 +862,8 @@ test "buffer pool serves the buffers of a handshake and nothing that outlives it
     defer {
         pool.base = 0;
         for (&pool.free_blocks) |*word| word.store(0, .release);
+        for (&pool.resident_blocks) |*word| word.store(0, .release);
+        for (&pool.recent_blocks) |*word| word.store(0, .release);
     }
     // the message buffer is born through realloc: BUF_MEM grows from nothing
     const message = pool.realloc(null, 21848, null, 0).?;
@@ -789,6 +884,21 @@ test "buffer pool serves the buffers of a handshake and nothing that outlives it
     try std.testing.expectEqual(@as(?usize, null), pool.index(@intFromPtr(grown)));
     try std.testing.expectEqual(@as(u8, 0x5a), @as(*u8, @ptrCast(grown)).*);
     try std.testing.expectEqual(@intFromPtr(io), @intFromPtr(pool.alloc(pool.handshake_io, null, 0).?));
+    // a block past the kept ones gives its pages back once a whole interval
+    // between two trims passes without it being handed out
+    if (pool.block % std.heap.pageSize() != 0) return;
+    var held: [pool.kept]?*anyopaque = undefined;
+    for (&held) |*p| p.* = pool.alloc(pool.smallest, null, 0);
+    const far: *u8 = @ptrCast(held[pool.kept - 1].?);
+    try std.testing.expect(pool.index(@intFromPtr(far)).? >= pool.kept);
+    far.* = 0x5a;
+    pool.trim(); // in use: stays
+    try std.testing.expectEqual(@as(u8, 0x5a), far.*);
+    pool.free(far, null, 0);
+    try std.testing.expectEqual(@as(u8, 0x5a), far.*);
+    pool.trim();
+    try std.testing.expectEqual(@as(u8, 0), far.*);
+    try std.testing.expectEqual(@intFromPtr(far), @intFromPtr(pool.alloc(pool.smallest, null, 0).?));
 }
 
 test "TLS operations discard stale errors before nonblocking handshake retries" {

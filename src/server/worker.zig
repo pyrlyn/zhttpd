@@ -25,6 +25,8 @@ pub const Listener = struct {
     quic: ?*anyopaque = null,
     pending: bool = false,
     worker: ?*Worker = null,
+    /// Accepted sockets already carry the configured TCP_NODELAY.
+    nodelay_inherited: bool = false,
 };
 
 const logging = @import("logging");
@@ -202,6 +204,8 @@ pub const Worker = struct {
                 w.errlog(.emerg, "cannot initialize HTTP/3 listener", .{});
                 return;
             }
+            // One setsockopt() here instead of one per accepted connection.
+            if (!l.listen.opts.quic) l.nodelay_inherited = net.inheritNoDelay(l.fd, l.listen.entries[0].server.conf.tcp_nodelay);
             w.loop.addListen(l.fd, @intFromPtr(&l.tag)) catch {
                 w.errlog(.emerg, "cannot watch listen socket", .{});
                 return;
@@ -245,6 +249,7 @@ pub const Worker = struct {
                 last_sweep = w.now_ms;
                 w.sweepTimeouts();
                 w.bury();
+                tls.trimBufferPool();
             }
         }
         for (w.listeners) |*l| multiplex.freeH3(l);
@@ -316,6 +321,10 @@ pub const Worker = struct {
                     cn.close();
                     return;
                 }
+                // A new socket reports itself writable once, often before its
+                // request arrives. Only a TLS read can be waiting to write
+                // (KeyUpdate) while a head is being read.
+                if (cn.state == .read_head and cn.ssl == null and !ev.readable and !ev.eof) return;
                 if (ev.readable or ev.eof) cn.tls_read.ready = true;
                 if (ev.eof) cn.tls_read.eof = true;
                 w.current = cn;
@@ -350,7 +359,7 @@ pub const Worker = struct {
                     cn.init(w, acc.fd, acc.peer, l.listen);
                     cn.id = w.next_id;
                     w.next_id += 1;
-                    if (l.listen.entries[0].server.conf.tcp_nodelay) net.setNoDelay(acc.fd);
+                    if (!l.nodelay_inherited and l.listen.entries[0].server.conf.tcp_nodelay) net.setNoDelay(acc.fd);
                     if (tls.enabled) if (l.sni) |sni| if (l.listen.sslFor(cn.local)) {
                         cn.ssl = tls.newConn(sni, acc.fd) orelse {
                             cn.state = .read_head;
@@ -363,14 +372,10 @@ pub const Worker = struct {
                         cn.close();
                         continue;
                     };
-                    // Start TLS from its readiness event. Doing a potentially
-                    // expensive handshake inside multi_accept delays already
-                    // active connections and probes sockets before data arrives.
-                    if (tls.enabled and cn.ssl != null) continue;
-                    // data usually arrives with the connection: try right away
-                    w.current = cn;
-                    cn.drive();
-                    w.current = null;
+                    // The request is read from its readiness event, like a TLS
+                    // handshake: a read here mostly finds the socket still empty
+                    // (the client writes after connect() returns), and data that
+                    // did arrive is reported by the next wait at no extra cost.
                 },
                 .again => return,
                 .err => |e| {

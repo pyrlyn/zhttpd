@@ -7,6 +7,10 @@
  * writes batches to the socket. That removes OpenSSL's plaintext copy into
  * its record buffer and the copy into a separate buffering BIO.
  *
+ * An HTTP/2 connection holds its records until the end of the turn; any
+ * other connection writes each record through before SSL_write returns, and
+ * seals file bodies from a mapping of the file (zhttp_tx_send_file).
+ *
  * OpenSSL still owns the handshake, the read direction, alerts, session
  * tickets and KeyUpdate. A TX KeyUpdate installs new keys through the same
  * control. Read keys are always refused, so decryption stays in OpenSSL and
@@ -19,9 +23,11 @@
 #include <openssl/evp.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "tls_tx.h"
 
 #if defined(__linux__) && !defined(OPENSSL_NO_KTLS)
 #include <linux/tls.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <errno.h>
@@ -40,9 +46,9 @@
 
 #define RECORD_PLAIN_MAX 16384
 #define RECORD_OVERHEAD (5 + 1 + 16)
-/* Six full records per write: the batch size measured for the previous
- * buffering BIO, without its extra copy. */
-#define BATCH_CAP (6 * (RECORD_PLAIN_MAX + RECORD_OVERHEAD))
+/* Eight full records per write: a 100 KiB response and its head leave in
+ * one send(), which costs the peer one wake-up instead of two. */
+#define BATCH_CAP (8 * (RECORD_PLAIN_MAX + RECORD_OVERHEAD))
 #define POOL_MAX 4
 
 /* Mirrors OpenSSL's ktls_crypto_info_t union prefix for Linux. */
@@ -62,7 +68,39 @@ typedef struct tx {
     uint64_t seq;
     uint8_t *batch;
     size_t pos, len;
+    /* hold: records wait for a flush (HTTP/2 batches a turn). Otherwise a
+     * record is reported written only once it left the batch, as a socket
+     * BIO would. owed: OpenSSL will retry a record, which is already sealed
+     * (OWED_SEALED) or still to seal (OWED_RECORD). */
+    int hold, owed;
+    zhttp_map file;
 } tx;
+
+#define OWED_RECORD 1
+#define OWED_SEALED 2
+
+#define MAP_WINDOW ((size_t)4 << 20)
+void zhttp_unmap_file(zhttp_map *m) {
+    if (m->base) munmap(m->base, m->len);
+    m->base = NULL; m->len = 0;
+}
+/* The n bytes at `at` of a file with `left` bytes to send from there. NULL
+ * when they cannot be mapped: the caller reads the descriptor instead. */
+const uint8_t *zhttp_map_file(zhttp_map *m, int fd, uint64_t at, uint64_t left, size_t n) {
+    if (m->base && at >= m->off && at + n <= m->off + m->len)
+        return m->base + (at - m->off);
+    zhttp_unmap_file(m);
+    static size_t page;
+    if (!page) page = (size_t)sysconf(_SC_PAGESIZE);
+    uint64_t start = at & ~(uint64_t)(page - 1);
+    uint64_t want = at - start + left;
+    size_t len = want < MAP_WINDOW ? (size_t)want : MAP_WINDOW;
+    if (at - start + n > len) return NULL;
+    void *p = mmap(NULL, len, PROT_READ, MAP_SHARED | MAP_POPULATE, fd, (off_t)start);
+    if (p == MAP_FAILED) return NULL;
+    m->base = p; m->off = start; m->len = len;
+    return m->base + (at - start);
+}
 
 static int tx_type = -1;
 static _Thread_local uint8_t *pool[POOL_MAX];
@@ -144,11 +182,20 @@ static int tx_write(BIO *b, const char *data, int size) {
     if (t->sealing) {
         /* OpenSSL passes exactly one record and retries it unchanged. */
         if (n > RECORD_PLAIN_MAX) return -1;
-        int r = reserve(b, t, n + RECORD_OVERHEAD);
-        if (r <= 0) return -1;
-        uint8_t type = t->record_type ? t->record_type : SSL3_RT_APPLICATION_DATA;
-        if (!seal2(t, NULL, 0, (const uint8_t *)data, n, type)) return -1;
-        t->record_type = 0;
+        if (t->owed != OWED_SEALED) {
+            int r = reserve(b, t, n + RECORD_OVERHEAD);
+            if (r <= 0) {
+                if (!r) t->owed = OWED_RECORD;
+                return -1;
+            }
+            uint8_t type = t->record_type ? t->record_type : SSL3_RT_APPLICATION_DATA;
+            if (!seal2(t, NULL, 0, (const uint8_t *)data, n, type)) return -1;
+            /* The sequence number is spent: a retry must not seal again. */
+            t->owed = OWED_SEALED;
+        }
+        if (!t->hold && drain(b, t) <= 0) return -1;
+        /* OpenSSL names a control record's type again before each retry. */
+        t->owed = 0; t->record_type = 0;
         return size;
     }
     /* Ciphertext from OpenSSL's own record layer (handshake or fallback)
@@ -269,6 +316,7 @@ static int tx_destroy(BIO *b) {
     tx *t = BIO_get_data(b);
     if (t) {
         give_batch(t);
+        zhttp_unmap_file(&t->file);
         EVP_CIPHER_CTX_free(t->aead);
         free(t);
     }
@@ -296,10 +344,19 @@ static BIO_METHOD *method(void) {
     return tx_meth;
 }
 
-/* Called from ALPN selection, before any application keys exist. */
-int zhttp_tx_attach(SSL *ssl) {
+/* Called while the ClientHello is processed, before any application keys
+ * exist. A second call only changes `hold` (ALPN picked h2 after all). */
+int zhttp_tx_attach(SSL *ssl, int hold) {
     int fd = SSL_get_fd(ssl);
     BIO *old = SSL_get_wbio(ssl);
+    if (old && tx_type >= 0 && BIO_method_type(old) == tx_type) {
+        ((tx *)BIO_get_data(old))->hold = hold;
+        return 1;
+    }
+    /* TLS 1.2 keys are refused, and its read keys change while
+     * SSL_OP_ENABLE_KTLS is still set (see SET_KTLS): only HTTP/2, which
+     * attached before this BIO sealed files, keeps taking that path. */
+    if (!hold && SSL_version(ssl) != TLS1_3_VERSION) return 0;
     if (fd < 0 || !old || old != SSL_get_rbio(ssl) || BIO_method_type(old) != BIO_TYPE_SOCKET) return 0;
     /* OpenSSL refuses kTLS for a reduced record size before it reaches the
      * BIO, which would leave SSL_OP_ENABLE_KTLS set for the read keys. */
@@ -310,14 +367,13 @@ int zhttp_tx_attach(SSL *ssl) {
     tx *t = calloc(1, sizeof(*t));
     BIO *b = t ? BIO_new(m) : NULL;
     if (!b) { free(t); return 0; }
-    t->fd = fd; t->ssl = ssl;
+    t->fd = fd; t->ssl = ssl; t->hold = hold;
     BIO_set_data(b, t); BIO_set_init(b, 1);
     SSL_set_bio(ssl, b, b);
     SSL_set_options(ssl, SSL_OP_ENABLE_KTLS);
     return 1;
 }
 
-int zhttp_tx_attached(SSL *ssl);
 /* Before SSL_write: OpenSSL sends a pending KeyUpdate from it and then
  * installs new write keys, which must reach this BIO (see SET_KTLS). */
 void zhttp_tx_prepare_write(SSL *ssl) {
@@ -354,13 +410,14 @@ static void init_bus(void) {
     bus_ready = sigaction(SIGBUS, &sa, &previous_bus) == 0;
 }
 
-/* Ready for zhttp_tx_seal_frame: sealing, no control record selected and no
- * KeyUpdate waiting to be sent ahead of application data (RFC 8446 4.6.3). */
+/* Ready for zhttp_tx_seal_frame: sealing, no record that OpenSSL still
+ * retries, no control record selected and no KeyUpdate waiting to be sent
+ * ahead of application data (RFC 8446 4.6.3). */
 int zhttp_tx_ready(SSL *ssl) {
     BIO *b = SSL_get_wbio(ssl);
     if (!b || tx_type < 0 || BIO_method_type(b) != tx_type) return 0;
     tx *t = BIO_get_data(b);
-    if (!t || !t->sealing || t->record_type || SSL_get_key_update_type(ssl) != SSL_KEY_UPDATE_NONE
+    if (!t || !t->sealing || t->owed || t->record_type || SSL_get_key_update_type(ssl) != SSL_KEY_UPDATE_NONE
         || (SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN)) return 0;
     pthread_once(&bus_once, init_bus);
     return bus_ready;
@@ -386,15 +443,76 @@ int zhttp_tx_seal_frame(SSL *ssl, const uint8_t *head, size_t hn, const uint8_t 
     return r ? 1 : -1;
 }
 
+/* Seal `want` file bytes at `off` as records, straight from the page cache;
+ * `left` bytes of the response's range remain from `off`. `head` goes ahead
+ * of them in the first record, so a response head shares the body's write.
+ * Returns the file bytes taken (the head went with them), 0 when the socket
+ * is full, -1 on error and -2 when the caller must send head and bytes
+ * through SSL_write. Taken bytes may still be held: the response is complete
+ * once zhttp_tx_flush returns 1. As for zhttp_tx_seal_frame, nothing may be
+ * queued in OpenSSL. */
+ssize_t zhttp_tx_send_file(SSL *ssl, const uint8_t *head, size_t hn, int fd, uint64_t off, uint64_t left,
+                           size_t want) {
+    if (hn >= RECORD_PLAIN_MAX || !zhttp_tx_ready(ssl)) return -2;
+    BIO *b = SSL_get_wbio(ssl);
+    tx *t = BIO_get_data(b);
+    size_t done = 0;
+    while (done < want) {
+        size_t n = want - done < RECORD_PLAIN_MAX - hn ? want - done : RECORD_PLAIN_MAX - hn;
+        const uint8_t *src = zhttp_map_file(&t->file, fd, off + done, left - done, n);
+        if (!src) {
+            if (done) break;
+            return -2;
+        }
+        int r = zhttp_tx_seal_frame(ssl, head, hn, src, n);
+        if (r < 0) { zhttp_unmap_file(&t->file); return -1; }
+        if (!r) break;
+        done += n; hn = 0;
+    }
+    if (done == left) zhttp_unmap_file(&t->file);
+    if (t->batch && drain(b, t) < 0) return -1;
+    return (ssize_t)done;
+}
+
+/* The response that zhttp_tx_send_file was sealing is over, sent or not: the
+ * next one must not find this file's mapping at the same offsets. */
+void zhttp_tx_end_file(SSL *ssl) {
+    if (zhttp_tx_attached(ssl)) zhttp_unmap_file(&((tx *)BIO_get_data(SSL_get_wbio(ssl)))->file);
+}
+
+/* Write held records. 1 = none left, 0 = the socket is full, -1 = error. */
+int zhttp_tx_flush(SSL *ssl) {
+    if (!zhttp_tx_attached(ssl)) return 1;
+    BIO *b = SSL_get_wbio(ssl);
+    tx *t = BIO_get_data(b);
+    BIO_clear_retry_flags(b);
+    return t->batch ? drain(b, t) : 1;
+}
+
 /* True when this BIO is the connection's write BIO. Nothing may be pushed
  * above it: records must arrive one per write while sealing. */
 int zhttp_tx_attached(SSL *ssl) {
     BIO *b = SSL_get_wbio(ssl);
     return b && tx_type >= 0 && BIO_method_type(b) == tx_type;
 }
+/* True while OpenSSL hands this BIO plaintext records. */
+int zhttp_tx_sealing(SSL *ssl) {
+    return zhttp_tx_attached(ssl) && ((tx *)BIO_get_data(SSL_get_wbio(ssl)))->sealing;
+}
 #else
-int zhttp_tx_attach(SSL *ssl) { (void)ssl; return 0; }
+const uint8_t *zhttp_map_file(zhttp_map *m, int fd, uint64_t at, uint64_t left, size_t n) {
+    (void)m; (void)fd; (void)at; (void)left; (void)n; return NULL;
+}
+void zhttp_unmap_file(zhttp_map *m) { (void)m; }
+int zhttp_tx_attach(SSL *ssl, int hold) { (void)ssl; (void)hold; return 0; }
 int zhttp_tx_attached(SSL *ssl) { (void)ssl; return 0; }
+int zhttp_tx_sealing(SSL *ssl) { (void)ssl; return 0; }
+ssize_t zhttp_tx_send_file(SSL *ssl, const uint8_t *head, size_t hn, int fd, uint64_t off, uint64_t left,
+                           size_t want) {
+    (void)ssl; (void)head; (void)hn; (void)fd; (void)off; (void)left; (void)want; return -2;
+}
+void zhttp_tx_end_file(SSL *ssl) { (void)ssl; }
+int zhttp_tx_flush(SSL *ssl) { (void)ssl; return 1; }
 int zhttp_tx_ready(SSL *ssl) { (void)ssl; return 0; }
 void zhttp_tx_prepare_write(SSL *ssl) { (void)ssl; }
 int zhttp_tx_seal_frame(SSL *ssl, const uint8_t *head, size_t hn, const uint8_t *data, size_t n) {

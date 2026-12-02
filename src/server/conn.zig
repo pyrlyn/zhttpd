@@ -10,6 +10,7 @@ const Addr = @import("../http/addr.zig").Addr;
 const request = @import("../http/request.zig");
 const Request = request.Request;
 const net = @import("net.zig");
+const os = @import("../os.zig");
 const tls = @import("tls.zig");
 const multiplex = @import("multiplex.zig");
 const vars = @import("vars.zig");
@@ -116,6 +117,8 @@ pub const Conn = struct {
     // Leased from the worker while in flight; SSL_write retries retain it.
     file_buf: ?[]u8 = null,
     tls_write_buf: ?*tls.BIO = null,
+    /// `tls.sealFile` took file bytes that may not have reached the socket yet
+    file_sealed: bool = false,
     close_after: bool align(8) = false,
     keep_alive: bool align(8) = false,
     drop: bool align(8) = false, // `return 444`
@@ -173,15 +176,24 @@ pub const Conn = struct {
         return conn.app_arena.?.allocator();
     }
 
+    /// The address the client connected to; `local` may still be the wildcard.
+    pub fn localAddr(conn: *Conn) Addr {
+        conn.local = net.resolveLocal(conn.fd, conn.local);
+        return conn.local;
+    }
+
     /// Reset per-connection state after accept (the struct is pooled).
     pub fn init(conn: *Conn, w: *Worker, fd: c_int, peer: Addr, listen: *const config.Listen) void {
         conn.w = w;
         conn.fd = fd;
         conn.peer = peer;
         conn.listen = listen;
-        conn.local = if (fd >= 0 and listen.addr.isWildcard()) net.localAddr(fd) else listen.addr;
+        // getsockname() only where the address picks the server; the few
+        // places that print it ask `localAddr`.
+        conn.local = if (fd >= 0 and listen.selectsByAddress()) net.localAddr(fd) else listen.addr;
         conn.ssl = null;
         conn.tls_write_buf = null;
+        conn.file_sealed = false;
         conn.multiplex = null;
         conn.transport_stream = null;
         conn.stream_protocol = 0;
@@ -263,7 +275,7 @@ pub const Conn = struct {
     }
 
     pub fn outputPending(conn: *const Conn) bool {
-        return conn.seg_i < conn.nsegs or conn.file_off < conn.file_end or conn.tls_write_buf != null;
+        return conn.seg_i < conn.nsegs or conn.file_off < conn.file_end or conn.tls_write_buf != null or conn.file_sealed;
     }
 
     pub fn prepareFileBuffer(conn: *Conn, size: u64) void {
@@ -276,15 +288,28 @@ pub const Conn = struct {
         const sent_at_entry = conn.ctx.bytes_sent;
         const limit = conn.ctx.conf.sendfile_max_chunk;
         if (tls.enabled and conn.file_buf != null and conn.tls_write_buf == null and conn.file_off < conn.file_end) {
-            conn.tls_write_buf = tls.bufferWrites(conn.ssl.?, @intCast(@min(file_write_size, conn.file_end - conn.file_off)));
+            if (!tls.sealsRecords(conn.ssl.?))
+                conn.tls_write_buf = tls.bufferWrites(conn.ssl.?, @intCast(@min(file_write_size, conn.file_end - conn.file_off)));
             if (conn.tls_write_buf == null) {
-                // Allocation failure keeps the original unbuffered path.
+                // Sealed records need neither buffer; an allocation failure
+                // keeps the original unbuffered path.
                 conn.w.releaseFileBuffer(conn.file_buf.?);
                 conn.file_buf = null;
             }
         }
+        // Cleared when sealing is refused, so the rest of this call writes
+        // through SSL_write instead of asking again for every chunk.
+        var seal = tls.enabled and conn.ssl != null and conn.transport_stream == null;
+        // Only a response that still has its head to send asks, so a file
+        // costs one setsockopt(); finishRequest() closes or half-closes the
+        // socket, which releases what the cork held.
+        if (!conn.keep_alive and conn.file_sendfile and conn.ssl == null and conn.transport_stream == null and
+            conn.seg_i < conn.nsegs and conn.file_off < conn.file_end) net.corkUntilClose(conn.fd);
         while (true) {
             while (conn.seg_i < conn.nsegs) {
+                // A sealed file takes the response head along in its first write.
+                if (seal and conn.tls_write_buf == null and conn.file_off < conn.file_end and
+                    conn.nsegs - conn.seg_i == 1 and conn.segs[conn.seg_i].len <= tls.sealed_head_max) break;
                 const r = blk: {
                     if (conn.ssl == null and conn.transport_stream == null and conn.nsegs - conn.seg_i > 1) {
                         var iov: [4]c.iovec_const = undefined;
@@ -295,6 +320,10 @@ pub const Conn = struct {
                         }
                         break :blk net.writev(conn.fd, iov[0..n]);
                     }
+                    // The file body is sent right below: let the head share
+                    // its first segment (what nginx does with tcp_nopush).
+                    if (conn.ssl == null and conn.transport_stream == null and conn.file_off < conn.file_end)
+                        break :blk net.writeMore(conn.fd, conn.segs[conn.seg_i]);
                     break :blk conn.sendRaw(conn.segs[conn.seg_i]);
                 };
                 switch (r) {
@@ -327,6 +356,11 @@ pub const Conn = struct {
                         .want_read, .want_write => return .again,
                         else => return .err,
                     }
+                };
+                if (tls.enabled and conn.file_sealed) switch (tls.flushSealed(conn.ssl.?)) {
+                    .ok => conn.file_sealed = false,
+                    .want_read, .want_write => return .again,
+                    else => return .err,
                 };
                 return .done;
             }
@@ -366,13 +400,38 @@ pub const Conn = struct {
                 conn.w.post(conn);
                 return .again;
             }
+            if (seal and conn.tls_write_buf == null) {
+                const head: []const u8 = if (conn.seg_i < conn.nsegs) conn.segs[conn.seg_i] else &.{};
+                const left = conn.file_end - conn.file_off;
+                switch (tls.sealFile(conn.ssl.?, head, conn.file_fd, conn.file_off, left, @intCast(@min(budget, left)))) {
+                    .ok => |n| {
+                        if (head.len > 0) conn.seg_i += 1;
+                        conn.file_sealed = true;
+                        conn.file_off += n;
+                        conn.ctx.bytes_sent += head.len + n;
+                        conn.deadline = conn.w.now_ms + conn.ctx.conf.send_timeout_ms;
+                        continue;
+                    },
+                    .again => return .again,
+                    .err => return .err,
+                    .unsupported => {
+                        seal = false;
+                        if (head.len > 0) continue;
+                    },
+                }
+            }
             if (conn.file_sendfile and conn.ssl == null and conn.transport_stream == null) {
-                const r = net.sendFile(conn.fd, conn.file_fd, conn.file_off, @min(budget, conn.file_end - conn.file_off));
+                const want = @min(budget, conn.file_end - conn.file_off);
+                const r = net.sendFile(conn.fd, conn.file_fd, conn.file_off, want);
                 switch (r) {
                     .ok => |n| {
                         conn.file_off += n;
                         conn.ctx.bytes_sent += n;
                         conn.deadline = conn.w.now_ms + conn.ctx.conf.send_timeout_ms;
+                        // A short count nearly always means a full send buffer.
+                        // Asking the socket costs less than a second sendfile()
+                        // that pins file pages only to fail with EAGAIN.
+                        if (n < want and !net.writable(conn.fd)) return .again;
                     },
                     .again => return .again,
                     .eof, .err => return .err,
@@ -394,6 +453,29 @@ pub const Conn = struct {
     // ------------------------------------------------------------- state machine
 
     pub fn drive(conn: *Conn) void {
+        conn.step();
+        // The cache may close or replace its descriptor on any later lookup, so
+        // a response still in flight when this call returns needs its own. One
+        // sent in a single pass never pays for the dup() and close().
+        if (conn.file_borrowed and conn.file_fd >= 0 and !conn.ownFile()) {
+            conn.w.errlog(.alert, "dup() failed ({d}: {s})", .{ net.errno(), os.strerror(net.errno()) });
+            if (conn.in_request) {
+                conn.keep_alive = false;
+                conn.w.accessLog(conn);
+            }
+            conn.close();
+        }
+    }
+
+    /// Replace a descriptor borrowed from the open file cache with a private one.
+    pub fn ownFile(conn: *Conn) bool {
+        const d = c.dup(conn.file_fd);
+        conn.file_fd = d;
+        conn.file_borrowed = false;
+        return d >= 0;
+    }
+
+    fn step(conn: *Conn) void {
         if (conn.posted) return;
         while (true) {
             const progressed = switch (conn.state) {
@@ -541,6 +623,7 @@ pub const Conn = struct {
             .scheme_https = conn.ssl != null or conn.stream_protocol != 0,
             .stream_protocol = conn.stream_protocol,
             .local = conn.local,
+            .local_fd = conn.fd,
             .peer = conn.peer,
             .conn_id = conn.id,
             .conn_requests = conn.requests,
@@ -717,6 +800,7 @@ pub const Conn = struct {
         if (conn.file_buf) |buf| conn.w.releaseFileBuffer(buf);
         conn.file_buf = null;
         if (conn.file_fd >= 0) {
+            if (tls.enabled and conn.transport_stream == null) if (conn.ssl) |ssl| tls.endSealedFile(ssl);
             if (!conn.file_borrowed) net.close(conn.file_fd);
             conn.file_fd = -1;
         }
@@ -828,6 +912,7 @@ pub const Conn = struct {
             tls.free(ssl);
             conn.ssl = null;
             conn.tls_write_buf = null;
+            conn.file_sealed = false;
         };
         if (multiplex.enabled) if (conn.transport_stream) |stream| {
             multiplex.finishStream(stream, conn.stream_protocol, conn.response_complete);

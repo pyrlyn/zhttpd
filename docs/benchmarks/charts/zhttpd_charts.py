@@ -4,7 +4,7 @@
     python3 docs/benchmarks/charts/zhttpd_charts.py [--no-png]
 
 Reads  docs/benchmarks/results.json  (the `summary` list: one median row per size / keep-alive / server)
-and writes docs/benchmarks/zhttpd-vs-nginx-{1k,100k,10m}.svg and .png. The look comes from the
+and writes docs/benchmarks/zhttpd-vs-nginx-{1k,100k,1m,10m}.svg and .png. The look comes from the
 shared pyrlyn-charts library (https://github.com/pyrlyn/benchcharts, Python standard library only);
 install it with `python3 -m pip install -r docs/benchmarks/charts/requirements.txt`. PNG export needs
 Chrome/Chromium, rsvg-convert, resvg or cairosvg; without one only the SVG is written.
@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH = os.environ.get("BENCH_DIR") or os.path.dirname(HERE)  # docs/benchmarks
-SIZES = {"1k": "1 KiB", "100k": "100 KiB", "10m": "10 MiB"}
+SIZES = {"1k": "1 KiB", "100k": "100 KiB", "1m": "1 MiB", "10m": "10 MiB"}
 NGINX = os.environ.get("NGINX_VERSION", "1.30.8")
 
 
@@ -51,7 +51,7 @@ def build(summary, size, label):
 
     chart = Chart(
         f"zhttpd vs nginx {NGINX}: {label} static file",
-        f"HTTP/1.1, 64 connections, one shared nginx.conf. Lima VM, 2 vCPU / 4 GiB. Median of {reps} runs.",
+        f"HTTP/1.1, 64 connections, one shared nginx.conf. Lima VM, 8 vCPU / 8 GiB. Median of {reps} runs.",
         kicker="zhttpd \u00b7 benchmarks",
         legend=[("zhttpd", OURS), (nginx_name, BASE)],
         footnote=[f"Badge: zhttpd relative to {nginx_name} (\u00d7). Thin line under a bar: min to max of the "

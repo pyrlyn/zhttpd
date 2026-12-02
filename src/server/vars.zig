@@ -7,6 +7,7 @@ const Request = @import("../http/request.zig").Request;
 const response = @import("../http/response.zig");
 const Addr = @import("../http/addr.zig").Addr;
 const os = @import("../os.zig");
+const net = @import("net.zig");
 
 pub const version = "0.1.0";
 
@@ -45,6 +46,8 @@ pub const Ctx = struct {
     scheme_https: bool = false,
     stream_protocol: u8 = 0,
     local: Addr = .{},
+    /// The socket to ask while `local` is still the listener's wildcard.
+    local_fd: c_int = -1,
     peer: Addr = .{},
     conn_id: u64 = 0,
     conn_requests: u32 = 0,
@@ -114,7 +117,7 @@ pub fn appendVar(a: std.mem.Allocator, c: *Ctx, v: expr.Var, out: *std.ArrayList
         },
         .hostname => hostname(),
         .server_name => c.srv.primary_name,
-        .server_addr => try a.dupe(u8, c.local.formatIp(&nb)),
+        .server_addr => try a.dupe(u8, net.resolveLocal(c.local_fd, c.local).formatIp(&nb)),
         .server_port => try std.fmt.allocPrint(a, "{d}", .{c.local.port}),
         .remote_addr => try a.dupe(u8, c.peer.formatIp(&nb)),
         .remote_port => try std.fmt.allocPrint(a, "{d}", .{c.peer.port}),
