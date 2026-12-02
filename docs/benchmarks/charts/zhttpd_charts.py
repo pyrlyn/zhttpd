@@ -47,31 +47,33 @@ def build(summary, size, label):
         return [Bar(b.value, b.role) for b in pair(key, ka, scale)]
 
     chart = Chart(
-        f"zhttpd vs nginx {NGINX} · {label} static file",
-        f"HTTP/1.1 · 64 connections · same nginx.conf · Lima VM, 2 vCPU / 4 GiB · median of {reps} runs",
+        f"zhttpd vs nginx {NGINX}: {label} static file",
+        f"HTTP/1.1, 64 connections, one shared nginx.conf. Lima VM, 2 vCPU / 4 GiB. Median of {reps} runs.",
+        kicker="zhttpd \u00b7 benchmarks",
         legend=[("zhttpd", OURS), (nginx_name, BASE)],
-        footnote="Thin line under a bar: min to max of the repetitions.",
+        footnote=[f"Badge: zhttpd relative to {nginx_name} (\u00d7). Thin line under a bar: min to max of the "
+                  f"{reps} repetitions."],
         aria=f"zhttpd vs nginx {NGINX}, {label} static file: throughput, latency, new connections per second, memory")
 
-    chart.add(Panel("Throughput", "keep-alive · higher is better",
+    chart.add(Panel("Throughput", "Keep-alive \u00b7 higher is better",
                     [Group(None, pair("rps", True, rng=True))],
-                    unit="requests per second", bar_h=20, fmt=lambda v: fmt_value(v, 0)))
+                    unit="requests per second", bar_h=22, fmt=lambda v: fmt_value(v, 0)))
 
     lat = [(p, z(True), n(True)) for p in ("p50", "p95", "p99")]
     unit, k = time_unit([r[f"{p}_ms"] for p, zr, nr in lat for r in (zr, nr) if r])
-    chart.add(Panel("Latency", "keep-alive · lower is better",
+    chart.add(Panel("Latency", "Keep-alive \u00b7 lower is better",
                     [Group(p, series(f"{p}_ms", True, k)) for p, _, _ in lat],
-                    unit=f"milliseconds" if unit == "ms" else "microseconds", bar_h=12))
+                    unit="milliseconds" if unit == "ms" else "microseconds", bar_h=13))
 
-    chart.add(Panel("New connections per second", "keep-alive off, one request per connection · higher is better",
+    chart.add(Panel("New connections per second", "Keep-alive off, 1 request per connection \u00b7 higher is better",
                     [Group(None, pair("rps", False, rng=True))],
-                    unit="connections per second", bar_h=20, fmt=lambda v: fmt_value(v, 0)))
+                    unit="connections per second", bar_h=22, fmt=lambda v: fmt_value(v, 0)))
 
     mem = []
     for ka, head in ((True, "keep-alive"), (False, "keep-alive off")):
         mem += [Header(head), Group("peak", series("peak_rss_mib", ka)), Group("mean", series("mean_rss_mib", ka))]
-    chart.add(Panel("Server memory (RSS)", "whole process tree under load · lower is better", mem,
-                    unit="MiB", bar_h=11, bar_gap=2, group_gap=6, fmt=lambda v: fmt_value(v, 1)))
+    chart.add(Panel("Server memory (RSS)", "Whole process tree under load \u00b7 lower is better", mem,
+                    unit="MiB", bar_h=12, group_gap=7, fmt=lambda v: fmt_value(v, 1)))
     return chart
 
 
