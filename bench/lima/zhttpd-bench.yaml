@@ -1,6 +1,8 @@
 # Dedicated Linux aarch64 bench VM for zhttpd vs nginx (epoll + reuseport).
-# Create/start ONLY this instance:
-#   limactl create --name=zhttpd-bench --tty=false bench/lima/zhttpd-bench.yaml
+# Create/start ONLY this instance, from the zhttpd repository root:
+#   limactl create --name=zhttpd-bench --tty=false \
+#     --set ".mounts[0].location = \"$PWD\"" \
+#     bench/lima/zhttpd-bench.yaml
 #   limactl start zhttpd-bench
 # Never use this file to start or edit default, infra-test, Colima, or tc-prod-*.
 minimumLimaVersion: "2.0.0"
@@ -11,6 +13,7 @@ memory: "4GiB"
 disk: "30GiB"
 vmType: "vz"
 mounts:
-  - location: "~/Grok/zig-http-server"
+  # Placeholder: override with the host path of the zhttpd clone (--set above).
+  - location: "/override-with-zhttpd-clone-path"
     writable: true
 # Leave ssh / user at Lima defaults. No custom cloud-init user-data (Lima does not accept one).

@@ -1,43 +1,47 @@
-# Raft: конфигурация, состав кластера и метрики
+# Raft: configuration, membership and metrics
 
-`zhttpd-raft` — отдельный модуль/процесс на каждый инстанс zhttpd. Он использует
-[HashiCorp Raft](https://github.com/hashicorp/raft) для выборов лидера,
-RequestVote/AppendEntries, большинства, смены участников и передачи снимков.
-Постоянный журнал и term/vote хранятся в
+[Documentation index](../README.md#documentation)
+
+`zhttpd-raft` is a separate module/process for each zhttpd instance. It uses
+[HashiCorp Raft](https://github.com/hashicorp/raft) for leader election,
+RequestVote/AppendEntries, majority, membership changes and snapshot transfer.
+The durable log and term/vote are stored in
 [raft-boltdb/v2](https://github.com/hashicorp/raft-boltdb/tree/master/v2)
-с включённым fsync. Версии и контрольные суммы зафиксированы в
-`modules/raft/go.mod` и `go.sum`. Модуль поддерживает Linux и macOS.
+with fsync enabled. Versions and checksums are pinned in
+`modules/raft/go.mod` and `go.sum`. The module supports Linux and macOS.
 
-Raft реплицирует три вида данных:
+Raft replicates three kinds of data:
 
-- Полные конфигурационные документы zhttpd, адресованные конкретному node ID.
-  Каждый узел хранит документы всего кластера, но экспортирует только свой.
-- Состав голосующих участников через штатные операции Raft AddVoter/RemoveServer.
-  Контактные API-адреса новых участников также записываются в журнал.
-- Пакеты метрик workers каждого инстанса. Время измерения сохраняется, а не
-  заменяется временем доставки или восстановления снимка.
+- Complete zhttpd configuration documents addressed to a specific node ID.
+  Each node stores the documents of the whole cluster, but exports only its
+  own.
+- The set of voting members through the standard Raft AddVoter/RemoveServer
+  operations. Contact API addresses of new members are also written to the
+  log.
+- Worker metric batches from each instance. The measurement time is kept; it
+  is not replaced with delivery time or snapshot-restore time.
 
-## Путь данных
+## Data path
 
 ```text
-workers zhttpd → локальный inbox → zhttpd-raft → лидер → большинство дисков
+zhttpd workers → local inbox → zhttpd-raft → leader → majority of disks
                                                           ↓ commit
-workers zhttpd ← локальный view ← применение журнала на каждом участнике
+zhttpd workers ← local view ← log apply on every member
                                       ↓
-                        собственный server.toml → auto reload
+                        own server.toml → auto reload
 ```
 
-На запросе HTTP нет ожидания консенсуса. Обрабатываются только локальные снимки
-подтверждённых метрик, с прежним TTL и защитой от циклов 307. Если большинство
-недоступно, новые конфигурации и метрики не подтверждаются. Старые метрики
-истекают, и HTTP-сервер продолжает локальную обработку. Raft не реплицирует тела
-HTTP-запросов, файлы сайта, состояние upstream-приложений или пользовательские
-сессии.
+There is no consensus wait on the HTTP request path. Only local snapshots of
+committed metrics are used, with the existing TTL and 307 loop protection. If
+a majority is unavailable, new configurations and metrics are not committed.
+Old metrics expire, and the HTTP server continues to handle requests locally.
+Raft does not replicate HTTP request bodies, site files, upstream application
+state or user sessions.
 
-## Сборка и локальный запуск
+## Build and local run
 
-Нужны Zig из `mise.toml` и Go 1.27.1. Обычный `zig build` остаётся независимым
-от Go; companion собирается явно:
+Zig from `mise.toml` and Go 1.27.1 are required. Ordinary `zig build` stays
+independent of Go; the companion is built explicitly:
 
 ```bash
 zig build
@@ -45,26 +49,27 @@ zig build raft
 python3 examples/raft/make-local.py
 ```
 
-Последняя команда создаёт три конфигурации в `.run/raft-demo`, случайный токен
-и печатает шесть команд запуска: три агента и три HTTP-сервера. Запустите их
-в отдельных терминалах либо под process supervisor. Для перезапуска используйте
-те же файлы и каталоги `data`; генератор намеренно не перезаписывает существующее
-состояние. HTTP-порты примера: 9501–9503, API: 9401–9403, Raft: 9301–9303.
+The last command creates three configurations under `.run/raft-demo`, a random
+token, and prints six start commands: three agents and three HTTP servers. Run
+them in separate terminals or under a process supervisor. For a restart, reuse
+the same files and `data` directories; the generator deliberately does not
+overwrite existing state. Example HTTP ports: 9501–9503, API: 9401–9403,
+Raft: 9301–9303.
 
-Проверка первого агента:
+Check the first agent:
 
 ```bash
 curl -H "Authorization: Bearer $(cat .run/raft-demo/token)" \
   -H 'X-Zhttpd-Cluster: local-demo' http://127.0.0.1:9401/v1/status
 ```
 
-Поле `leader` сообщает API-адрес текущего лидера. Запросы изменения и согласованного
-чтения следует отправлять ему; follower возвращает 409 с адресом лидера,
-без автоматических цепочек HTTP-редиректов.
+The `leader` field reports the current leader's API address. Mutation and
+consistent-read requests should be sent to it; a follower returns 409 with the
+leader address and does not follow automatic HTTP redirect chains.
 
-## Конфигурация агента
+## Agent configuration
 
-Пример для первого узла (аналогичные локальные файлы нужны на остальных):
+Example for the first node (the others need similar local files):
 
 ```json
 {
@@ -93,26 +98,29 @@ curl -H "Authorization: Bearer $(cat .run/raft-demo/token)" \
 }
 ```
 
-Сертификаты должны быть выпущены доверенным CA кластера, иметь SAN для адресов
-подключения и разрешать serverAuth/clientAuth. Raft RPC и API используют TLS 1.3
-с проверкой клиентского сертификата. API дополнительно требует общий секрет из
-`token_file` (32–256 символов) и `X-Zhttpd-Cluster`. Это доверенный административный
-контур: обладатели клиентского сертификата и секрета могут менять конфигурацию
-и участников. Файлы документов, журнал и снимки могут содержать секреты конфигурации;
-ограничьте доступ к каталогам тем же сервисным UID.
+Certificates must be issued by a trusted cluster CA, have SANs for the
+connection addresses, and allow serverAuth/clientAuth. Raft RPC and the API
+use TLS 1.3 with client-certificate verification. The API also requires the
+shared secret from `token_file` (32–256 characters) and `X-Zhttpd-Cluster`.
+This is a trusted administrative plane: holders of the client certificate and
+secret can change configuration and membership. Document files, the log and
+snapshots may contain configuration secrets; restrict directory access to the
+same service UID.
 
-Только для локальной разработки разрешено `"insecure_loopback": true` без `tls`.
-Все адреса при этом обязаны быть буквальными loopback IP; wildcard, hostname и
-внешние IP отклоняются. Секрет API требуется и в этом режиме. Raft greeting
-содержит cluster ID, поэтому узлы разных кластеров не смешивают RPC.
+For local development only, `"insecure_loopback": true` is allowed without
+`tls`. Every address must then be a literal loopback IP; wildcards, hostnames
+and external IPs are rejected. The API secret is still required in this mode.
+The Raft greeting includes the cluster ID, so nodes from different clusters do
+not mix RPC.
 
-Относительные пути разрешаются от каталога JSON. `data_dir`, `metrics_inbox`
-и `metrics_view` должны быть отдельными локальными каталогами; общий filesystem
-между машинами больше не нужен. Каталоги создаются с правами 0700. Родитель
-`config_output` должен существовать; пустое/отсутствующее `config_output` отключает
-локальный экспорт документов, но не их репликацию.
+Relative paths are resolved from the JSON directory. `data_dir`,
+`metrics_inbox` and `metrics_view` must be separate local directories; a
+shared filesystem between machines is no longer required. Directories are
+created with mode 0700. The parent of `config_output` must exist; an empty or
+missing `config_output` disables local document export, but not replication
+of the documents.
 
-В TOML zhttpd нужны разные каталоги чтения и публикации:
+zhttpd TOML needs separate directories for reading and publishing:
 
 ```toml
 [load_balancer]
@@ -120,69 +128,71 @@ enabled = true
 node_id = "node-a"
 backend = "/var/run/zhttpd/view"
 publish_backend = "/var/run/zhttpd/inbox"
-# node_ids, node_urls и лимиты — как в документации балансировщика
+# node_ids, node_urls and limits — same as in the load-balancing guide
 ```
 
-Без `publish_backend` сохраняется прежний режим общего файлового каталога.
-В Raft-режиме `backend` соответствует `metrics_view`, а `publish_backend` —
-`metrics_inbox`; писать в `view` должен только companion. Согласуйте `ttl_ms`
-zhttpd с `metrics_ttl_ms` агента; часы узлов должны быть синхронизированы.
-Период агента: 100–60000 мс; TTL: 3000–300000 мс и минимум три периода.
+Without `publish_backend` the previous shared-directory mode is kept. In Raft
+mode `backend` matches `metrics_view` and `publish_backend` matches
+`metrics_inbox`; only the companion should write to `view`. Keep zhttpd
+`ttl_ms` aligned with the agent's `metrics_ttl_ms`; node clocks should be
+synchronized. Agent period: 100–60000 ms; TTL: 3000–300000 ms and at least
+three periods.
 
-## Bootstrap, перезапуск и изменение состава
+## Bootstrap, restart and membership changes
 
-Для нового кластера задайте одинаковый список из трёх или пяти voters на всех
-начальных узлах, разные ID/адреса и `bootstrap=true`. Bootstrap выполняется
-только при отсутствии уже существующего журнала/снимков. Повторный запуск
-восстанавливает прежнюю конфигурацию Raft, не создаёт её заново из `peers`.
-Каталог закреплён за парой cluster ID/node ID; чужой каталог отклоняется.
+For a new cluster, give every initial node the same list of three or five
+voters, distinct IDs/addresses, and `bootstrap=true`. Bootstrap runs only when
+no log or snapshots already exist. A later start restores the previous Raft
+configuration; it does not recreate it from `peers`. The directory is bound to
+a cluster ID/node ID pair; a foreign directory is rejected.
 
-У нового участника задайте `bootstrap=false`, уникальные ID и адреса, пустой
-новый `data_dir` и контакты существующего кластера в `peers`. Запустите его,
-затем отправьте лидеру:
+For a new member, set `bootstrap=false`, unique IDs and addresses, an empty
+new `data_dir`, and contacts for the existing cluster in `peers`. Start it,
+then send this to the leader:
 
 ```text
 POST /v1/members
 {"id":"node-d","raft_address":"10.10.0.4:9301","api_address":"10.10.0.4:9401"}
 ```
 
-API добавляет голосующего участника через `AddVoter`. Не считайте ответ гарантией
-полного догоняния журнала: новый voter может сразу увеличить требуемый кворум.
-Меняйте состав по одному узлу и дождитесь его синхронизации перед следующей операцией. Текущий API
-возвращает подтверждение изменения Raft-конфигурации; факт полного догоняния
-проверяйте по applied index/status. Новый voter получает журнал или снимок
-и ранее записанные документы/метрики. Для удаления отправьте
-`DELETE /v1/members/node-d`. Удаление текущего лидера через этот API запрещено:
-остановите его, дождитесь нового лидера и удалите прежний через нового лидера.
-После удаления остановите companion удалённого участника.
+The API adds a voting member through `AddVoter`. Do not treat the response as
+a guarantee that the log has been fully caught up: a new voter can immediately
+increase the required quorum. Change membership one node at a time and wait
+for it to catch up before the next operation. The current API returns
+confirmation of the Raft configuration change; check the applied index/status
+for full catch-up. The new voter receives the log or a snapshot and previously
+written documents/metrics. To remove a member, send
+`DELETE /v1/members/node-d`. Removing the current leader through this API is
+forbidden: stop it, wait for a new leader, and remove the old one through the
+new leader. After removal, stop the companion on the removed member.
 
-Список `peers` — первоначальные контакты/bootstrap, а не механизм изменения
-живого состава. Замена адреса действующего ID отклоняется; используйте удаление
-и новый ID. Не удаляйте журнал для «починки» живого участника. Изменение voters
-требует действующего большинства; автоматического force-recovery при потере
-большинства здесь нет. Максимум — 32 участника.
+The `peers` list is initial contacts/bootstrap, not a way to change live
+membership. Replacing the address of a live ID is rejected; remove the member
+and use a new ID. Do not delete the log to "repair" a live member. Changing
+voters requires a working majority; there is no automatic force-recovery after
+majority loss. The maximum is 32 members.
 
-Raft-voters и HTTP-адреса назначения — разные настройки. Добавив voter,
-опубликуйте необходимые документы `server.toml` с обновлёнными `node_ids` и
-`node_urls`, чтобы он участвовал также в HTTP-балансировке. Это позволяет
-подключить и синхронизировать узел до направления клиентского трафика.
+Raft voters and HTTP destination addresses are separate settings. After adding
+a voter, publish the required `server.toml` documents with updated `node_ids`
+and `node_urls` so it also takes part in HTTP balancing. That lets you attach
+and synchronize a node before sending it client traffic.
 
-## API документов и метрик
+## Document and metrics API
 
-Все вызовы требуют Authorization и cluster header; для TLS также клиентский
-сертификат. Тип содержимого — JSON.
+Every call requires Authorization and the cluster header; with TLS it also
+requires a client certificate. The content type is JSON.
 
-| Метод и путь | Результат |
+| Method and path | Result |
 | --- | --- |
-| `GET /v1/status` | Локальная диагностика: роль, лидер, applied index, последняя известная membership и ошибка экспорта; не линейризуемый снимок кластера |
-| `GET /v1/state` | Согласованное чтение FSM на лидере после VerifyLeader + Barrier |
-| `PUT /v1/config` | CAS-обновление полного документа одного узла |
-| `POST /v1/metrics` | Подтверждение пакета измерений одного участника; обычно вызывает companion |
-| `POST /v1/members` | Добавление voter через Raft |
-| `DELETE /v1/members/{id}` | Удаление voter через Raft |
-| `POST /v1/snapshot` | Принудительный снимок; обычно снимки делаются автоматически |
+| `GET /v1/status` | Local diagnostics: role, leader, applied index, last known membership and export error; not a linearizable cluster snapshot |
+| `GET /v1/state` | Consistent FSM read on the leader after VerifyLeader + Barrier |
+| `PUT /v1/config` | CAS update of one node's complete document |
+| `POST /v1/metrics` | Commit a measurement batch for one member; usually invoked by the companion |
+| `POST /v1/members` | Add a voter through Raft |
+| `DELETE /v1/members/{id}` | Remove a voter through Raft |
+| `POST /v1/snapshot` | Force a snapshot; snapshots are usually taken automatically |
 
-Пример тела `PUT /v1/config`:
+Example body for `PUT /v1/config`:
 
 ```json
 {
@@ -192,43 +202,46 @@ Raft-voters и HTTP-адреса назначения — разные наст�
 }
 ```
 
-Для первой записи используется revision 0; успешный ответ возвращает 1. Следующий
-запрос должен указать 1 и получит 2. Неверная revision возвращает 409, не меняя
-документ. Максимум одного документа — 64 KiB. В рабочем документе сохраняйте
-настройки балансировщика и правильные локальные пути/адреса соответствующего
-узла. API сохраняет полный текст, не объединяет TOML-таблицы.
+The first write uses revision 0; a successful response returns 1. The next
+request must send 1 and receives 2. A wrong revision returns 409 and does not
+change the document. The maximum size of one document is 64 KiB. Keep
+load-balancer settings and the correct local paths/addresses for that node in
+the working document. The API stores the full text and does not merge TOML
+tables.
 
-Ответ 200 означает подтверждение журналом большинства, а не успешное применение
-HTTP-конфигурации. FSM экспортирует файл атомарно, после чего существующий watcher
-zhttpd перезагружает его. Неверная конфигурация сохраняется в Raft, но HTTP-сервер
-оставляет прежнюю рабочую конфигурацию и пишет диагностику; исправьте документ
-следующей revision. Предварительно используйте `zhttpd -t` на целевом узле.
-`export_error` показывает файловые ошибки, не ошибки парсера zhttpd. Внешние
-include-файлы, сертификаты и их содержимое отдельно не распространяются.
+A 200 response means a majority has committed the log, not that the HTTP
+configuration applied successfully. The FSM exports the file atomically, after
+which the existing zhttpd watcher reloads it. An invalid configuration is
+still stored in Raft, but the HTTP server keeps the previous working
+configuration and writes diagnostics; fix the document with the next revision.
+Run `zhttpd -t` on the target node first. `export_error` reports file errors,
+not zhttpd parser errors. External include files, certificates and their
+contents are not distributed separately.
 
-Ошибка/таймаут после отправки записи может означать неизвестный исход операции:
-проверьте состояние у текущего лидера, затем повторяйте с тем же expected_revision.
-Отключённый узел не может подтвердить запись меньшинством. Изменения документов
-разных узлов — отдельные транзакции; синхронное переключение всех HTTP-workers
-в один момент не обещается.
+An error or timeout after a write has been sent can mean the outcome is
+unknown: check state at the current leader, then retry with the same
+`expected_revision`. A disconnected node cannot commit a write with a
+minority. Document changes for different nodes are separate transactions;
+there is no promise that every HTTP worker switches at the same instant.
 
-## Долговечность и нагрузка
+## Durability and load
 
-Метрики отправляются одним пакетом на инстанс за интервал, только когда данные
-изменились. Они проходят тот же долговечный журнал, что и конфигурация: это
-увеличивает сетевую и дисковую нагрузку относительно прежнего общего каталога.
-Начните с периода 1 секунду и выберите TTL с запасом на выборы, fsync и задержки.
-До 256 записей workers в пакете; в inbox допускается до 4096 элементов.
-Старые файлы умерших workers пропускаются по TTL и могут быть удалены при
-обслуживании завершённых процессов.
+Metrics are sent as one batch per instance per interval, only when the data
+changed. They go through the same durable log as configuration, which
+increases network and disk load compared with the previous shared directory.
+Start with a 1-second period and pick a TTL that has headroom for elections,
+fsync and delay. A batch may contain up to 256 worker records; the inbox
+allows up to 4096 entries. Old files of dead workers are skipped by TTL and
+may be removed when finished processes are cleaned up.
 
-Снимки проверяются каждые 20–40 секунд при 256 новых записях; остаются три снимка
-и 64 trailing log entries. При восстановлении исходное время метрики не меняется.
-Экспортный cursor не позволяет более старому снимку откатить уже экспортированный
-документ. Export выполняется только из применённых committed entries; Raft WAL
-никогда напрямую не используется как источник HTTP-метрик.
+Snapshots are checked every 20–40 seconds after 256 new log entries; three
+snapshots and 64 trailing log entries are retained. On restore, the original
+metric time is not changed. An export cursor prevents an older snapshot from
+rolling back a document that has already been exported. Export runs only from
+applied committed entries; the Raft WAL is never used directly as a source of
+HTTP metrics.
 
-## Проверки
+## Verification
 
 ```bash
 go -C modules/raft test -race ./...
@@ -236,9 +249,10 @@ zig build test-raft-e2e
 zig build test test-load-balancer-e2e
 ```
 
-E2E запускает три настоящих Raft-процесса и три HTTP-сервера, затем проверяет
-балансировку по committed metrics, CAS и auto reload, snapshots, SIGKILL лидера,
-новые записи с оставшимся большинством, запрет записи в меньшинстве, истечение
-метрик без кворума, восстановление, ввод/вывод четвёртого участника и полный
-перезапуск с диска. Unit-тесты дополнительно проверяют mTLS, отказ без клиентского
-сертификата, разделение cluster ID, валидацию метрик и запрет отката экспорта.
+The E2E suite starts three real Raft processes and three HTTP servers, then
+checks balancing from committed metrics, CAS and auto reload, snapshots,
+SIGKILL of the leader, new writes with a remaining majority, rejection of
+writes in a minority, metric expiry without a quorum, recovery, adding and
+removing a fourth member, and a full restart from disk. Unit tests also cover
+mTLS, refusal without a client certificate, cluster-ID isolation, metric
+validation and the export rollback ban.

@@ -103,7 +103,7 @@ options.
 ## Compatibility
 
 HTTP/1.0 and HTTP/1.1 are always available. HTTP/2 and HTTP/3 require a
-TLS/protocol-enabled build; see [protocol configuration](../README.md#http2-and-http3).
+TLS/protocol-enabled build; see [protocol configuration](http2-http3.md).
 For native TOML and the other adapters, see [configuration](configuration.md).
 
 Use `zig-out/bin/zhttpd --directives` for the full table. Configuration support

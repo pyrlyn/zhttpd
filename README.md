@@ -112,6 +112,21 @@ Open [localhost:8080](http://localhost:8080/). Request `/missing` to see the
 branded 404 page or `/health` for a plain-text health check. The process stays
 in the foreground; press Ctrl+C to stop it. This build uses plain HTTP.
 
+## Configuration compatibility
+
+zhttpd builds one HTTP model from several input formats. The adapters do not
+run nginx, Apache, OpenLiteSpeed or Caddy, and they do not load those servers'
+plugins. Coverage is not complete for every upstream directive. Details:
+[adapter compatibility](docs/compatibility.md).
+
+| Format | How to select it | Scope and limits |
+| --- | --- | --- |
+| Native TOML | `config.toml` with `[server] compatibility = "self"` | First-class settings for modules, routes, TLS, ACME, logging and the load balancer. `[http]` tables are allowed only in this mode. See [native configuration](docs/configuration.md). |
+| nginx | `compatibility = "nginx"` and `server.config`, or a direct `-c file.conf` | nginx-style blocks, includes, variables, static files, proxy, rewrite, TLS, HTTP/2 and QUIC listeners, and TCP FastCGI. Unknown or ignored directives warn by default; `--strict` turns them into errors. Dynamic modules, `stream`/`mail`, and several features (including `auth_basic` and nginx `gzip`) are not implemented. |
+| Apache | `compatibility = "apache"` with a TOML wrapper, or `--compatibility apache -c FILE` | ServerRoot, Listen, VirtualHost, limited Directory/Location, SSL, Include, one HTTP `ProxyPass`, Alias, and common log formats. Unsupported directives are rejected. `.htaccess`, RewriteRule and arbitrary Apache modules are not executed. |
+| OpenLiteSpeed | `compatibility = "litespeed"` | Native `httpd_config.conf` plus vhost files: listeners, maps, docRoot, static contexts and vhssl. `$SERVER_ROOT` and `$VH_ROOT` work. Enterprise configs in Apache syntax need the Apache mode. Built-in log rotation is not emulated. |
+| Caddy | `compatibility = "caddy"` | Caddyfile site blocks, root, file_server, respond, redir, one `reverse_proxy`, literal headers, handle and import. TLS needs an explicit cert/key or ACME in the TOML wrapper. Caddy JSON, the Caddy API, placeholders, arbitrary matchers/plugins and Caddy's own automatic HTTPS are not supported. |
+
 ## Configuration
 
 The default configuration is `config.toml`, with mandatory
@@ -141,3 +156,7 @@ Legacy `-c nginx.conf` remains supported. Details:
 | [WebSocket SDK](docs/websocket-sdk.md) | Zig, C and C++ applications |
 | [HTTP/2 and HTTP/3](docs/http2-http3.md) | Listeners, ALPN, QUIC and Alt-Svc |
 | [Tests](docs/testing.md) | Unit, wire and Python e2e tests |
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).

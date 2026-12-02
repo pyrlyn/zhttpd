@@ -1,25 +1,28 @@
-# Балансировка по нагрузке
+# Load-aware balancing
 
-Модуль `load_balancer` выключен по умолчанию. Он независимо импортируется из Zig
-и подключён к HTTP runtime через `http.load_balancer` / `zhttpd.load_balancer`.
-Политика выбора и URL находятся в `src/load_balancer.zig`, POSIX-сборщик метрик
-и общий файловый бэкенд — в `src/load_balancer/backend.c`.
+[Documentation index](../README.md#documentation)
 
-Для обмена без общего filesystem доступен [Raft companion](raft.md): он
-согласовывает конфигурацию, участников и метрики через большинство. В этом
-режиме `publish_backend` указывает на локальный inbox, а `backend` — на
-каталог подтверждённых данных.
+The `load_balancer` module is off by default. It can be imported independently
+from Zig and is wired into the HTTP runtime through `http.load_balancer` /
+`zhttpd.load_balancer`. Selection policy and URLs live in
+`src/load_balancer.zig`; the POSIX metrics collector and shared-file backend
+live in `src/load_balancer/backend.c`.
 
-## Настройка двух инстансов
+For exchange without a shared filesystem, the [Raft companion](raft.md) is
+available: it agrees on configuration, membership and metrics through a
+majority. In that mode `publish_backend` points at the local inbox and
+`backend` points at the directory of committed data.
 
-Создайте каталог метрик, доступный всем инстансам под одним сервисным UID.
-На одном хосте достаточно локального каталога; на разных хостах нужен общий
-том с атомарным `rename` внутри каталога и согласованными часами. Путь может
-отличаться между хостами, но должен указывать на один и тот же каталог.
-Каталог должен быть отдельным для этого кластера и доступным на запись только
-доверенным инстансам. Файлы создаются с правами `0600`.
+## Configuring two instances
 
-Пример для первого инстанса:
+Create a metrics directory that every instance can reach under one service UID.
+On a single host a local directory is enough; across hosts you need a shared
+volume with atomic `rename` inside the directory and reasonably synchronized
+clocks. The path may differ per host as long as it names the same directory.
+The directory must be dedicated to this cluster and writable only by trusted
+instances. Files are created with mode `0600`.
+
+Example for the first instance:
 
 ```toml
 [server]
@@ -44,119 +47,126 @@ interval_ms = 1000
 ttl_ms = 5000
 ```
 
-На втором инстансе измените `node_id` на `node-b`, `http.listen` на
-`127.0.0.1:8082` и текст ответа. В реальном кластере `node_urls` должны содержать
-прямые HTTP(S)-адреса узлов, доступные клиентам, с одинаковым приложением,
-маршрутами и политикой доступа. Не указывайте адрес общего балансировщика.
-У всех узлов должны быть одинаковые списки соответствий ID → URL; собственные
-лимиты могут различаться. Параметры применяются ко всем виртуальным хостам
-инстанса. Для приложений с несколькими независимыми виртуальными хостами нужны
-отдельные группы инстансов с подходящими публичными адресами.
+On the second instance change `node_id` to `node-b`, `http.listen` to
+`127.0.0.1:8082` and the response text. In a real cluster `node_urls` must be
+direct HTTP(S) addresses that clients can reach, with the same application,
+routes and access policy. Do not point them at a shared front-end balancer.
+Every node must have the same ID → URL mapping; a node's own limits may
+differ. The settings apply to every virtual host on the instance. Applications
+with several independent virtual hosts need separate instance groups with the
+right public addresses.
 
-Таблица `[load_balancer]` также работает в TOML-обёртке над nginx, Apache,
-OpenLiteSpeed и Caddy. Относительный `backend` разрешается от server prefix
-(по умолчанию каталога TOML). `modules.load_balancer = false` запрещает
-включение модуля. Отсутствие `[load_balancer]` оставляет прежнее поведение.
+The `[load_balancer]` table also works in the TOML wrapper over nginx, Apache,
+OpenLiteSpeed and Caddy. A relative `backend` is resolved from the server
+prefix (by default the TOML directory). `modules.load_balancer = false`
+forbids enabling the module. Omitting `[load_balancer]` leaves the previous
+behavior.
 
-| Параметр | Значение |
+| Setting | Meaning |
 | --- | --- |
-| `node_id` | Уникальный ID живого инстанса, 1–63 ASCII-буквы, цифры, `_` или `-` |
-| `node_ids`, `node_urls` | От 2 до 32 соответствующих элементов; URL только origin, без пути, query, fragment и userinfo |
-| `max_connections` | Обязательный ненулевой лимит нагрузки для всего инстанса; не меняет `worker_connections` |
-| `memory_limit_mb` | Обязательный ненулевой бюджет суммарного RSS workers в MiB |
-| `cpu_capacity` | Выделенное инстансу число CPU-ядер, по умолчанию 1; учитывайте контейнерные квоты вручную |
-| `threshold_percent` | 1–100, по умолчанию 80; перенаправление только при превышении |
-| `min_improvement_percent` | 1–100 процентных пунктов, по умолчанию 10; минимальная разница нагрузки |
-| `interval_ms` | Период сбора и обмена: 100–60000 мс, по умолчанию 1000 |
-| `ttl_ms` | 3000–300000 мс, минимум три интервала; по умолчанию 5000 |
+| `node_id` | Unique ID of the live instance, 1–63 ASCII letters, digits, `_` or `-` |
+| `node_ids`, `node_urls` | 2 to 32 corresponding entries; URLs must be origin only, with no path, query, fragment or userinfo |
+| `max_connections` | Required non-zero load limit for the whole instance; it does not change `worker_connections` |
+| `memory_limit_mb` | Required non-zero budget for the workers' combined RSS, in MiB |
+| `cpu_capacity` | CPU cores allocated to the instance, default 1; apply container quotas yourself |
+| `threshold_percent` | 1–100, default 80; redirect only when this is exceeded |
+| `min_improvement_percent` | 1–100 percentage points, default 10; minimum load difference |
+| `interval_ms` | Collection and exchange period: 100–60000 ms, default 1000 |
+| `ttl_ms` | 3000–300000 ms, at least three intervals; default 5000 |
 
-## Метрики и выбор узла
+## Metrics and node selection
 
-Каждый worker публикует отдельный heartbeat через временный файл и атомарный
-`rename`. Сборщик в фоновом потоке читает записи всех настроенных инстансов
-и суммирует их workers. HTTP event loop только обновляет атомарный счётчик
-и читает снимок в памяти, без дисковых или сетевых ожиданий. Если снимок в этот
-момент обновляется, запрос обрабатывается локально.
+Each worker publishes a separate heartbeat through a temporary file and an
+atomic `rename`. A collector in a background thread reads records from all
+configured instances and sums their workers. The HTTP event loop only updates
+an atomic counter and reads an in-memory snapshot, with no disk or network
+waits. If the snapshot is being updated at that moment, the request is handled
+locally.
 
-Метрики:
+Metrics:
 
-- Активные слоты `Worker.nconns`: TCP-соединения, включая keep-alive, и обработчики
-  потоков HTTP/2 и HTTP/3 (без внутренних сокетов). Это тот же учёт ресурсов, который
-  ограничивает `worker_connections`; это не счётчик физических QUIC-соединений.
-- CPU workers: прирост user+system CPU seconds за интервал, делённый на реальное
-  прошедшее время. Одно полностью занятое ядро даёт 1.0. Процессы master и другие
-  приложения хоста не включаются.
-- Текущий RSS workers: `/proc/self/statm` на Linux, `task_info` на macOS.
-  Общие страницы между workers могут учитываться несколько раз. Если RSS
-  недоступен, узел не считается кандидатом с нулевой нагрузкой.
+- Active `Worker.nconns` slots: TCP connections, including keep-alive, and
+  HTTP/2 and HTTP/3 stream handlers (no internal sockets). This is the same
+  resource count that limits `worker_connections`; it is not a count of
+  physical QUIC connections.
+- Worker CPU: the increase in user+system CPU seconds over the interval,
+  divided by real elapsed time. One fully busy core is 1.0. The master process
+  and other host applications are not included.
+- Current worker RSS: `/proc/self/statm` on Linux, `task_info` on macOS.
+  Pages shared among workers may be counted more than once. If RSS is
+  unavailable, the node is not treated as a zero-load candidate.
 
-Итоговая нагрузка:
+Combined load:
 
 ```text
-max(сумма соединений / max_connections,
-    сумма CPU / cpu_capacity,
-    сумма RSS / memory_limit_mb)
+max(sum of connections / max_connections,
+    sum of CPU / cpu_capacity,
+    sum of RSS / memory_limit_mb)
 ```
 
-При превышении порога выбирается узел с наименьшей нагрузкой, строго ниже
-порога и с достаточной разницей. Каждый узел оценивается относительно своих
-лимитов. Текущий узел и HTTP-адреса при HTTPS-запросе исключаются.
+When the threshold is exceeded, the node with the lowest load is chosen if it
+is strictly below the threshold and the difference is large enough. Each node
+is scored against its own limits. The current node, and HTTP URLs when the
+request is HTTPS, are excluded.
 
-Просроченные, повреждённые и неполные снимки не используются. Должны присутствовать
-свежие записи как минимум ожидаемого количества workers. После остановки,
-потери бэкенда или его зависания ранее полученные снимки истекают по монотонным
-часам, даже если сборщик ещё не вернулся. Фоновый сборщик также проверяет
-heartbeat event loop, чтобы зависший worker не публиковал здоровое состояние
-бесконечно. При недоступном бэкенде или отсутствии подходящего узла запрос
-обрабатывается локально. Это балансировка нагрузки, а не механизм жёсткого
-ограничения запросов или активная проверка приложения HTTP-пробами.
+Expired, corrupted and incomplete snapshots are unused. Fresh records must be
+present for at least the expected number of workers. After a stop, a lost
+backend, or a hung backend, previously received snapshots expire on the
+monotonic clock even if the collector has not returned yet. The background
+collector also checks the event-loop heartbeat so a hung worker cannot publish
+a healthy state forever. If the backend is unavailable or no suitable node
+exists, the request is handled locally. This is load balancing, not a hard
+request limiter and not an active application probe over HTTP.
 
-Поддерживается до 256 workers на инстанс. При reload старые workers остаются
-в сумме, пока обслуживают соединения; при изменении лимитов неоднородные записи
-временно исключают узел. Graceful shutdown удаляет собственный файл worker.
-После `SIGKILL` файлы остаются, но истекают по TTL. Каталог ограничен 4096
-элементами на сканирование: превышение отключает выбор узлов до очистки.
-Удаляйте остатки завершённых процессов при обслуживании кластера; не удаляйте
-записи живых workers. Зависший общий filesystem не блокирует HTTP, но может
-задержать graceful shutdown сборщика до возврата файловой операции.
+Up to 256 workers per instance are supported. On reload, old workers stay in
+the sum while they still serve connections; when limits change, mixed records
+temporarily exclude the node. Graceful shutdown removes the worker's own file.
+After `SIGKILL` the files remain but expire by TTL. The directory is limited
+to 4096 entries per scan: exceeding that disables node selection until it is
+cleaned up. Remove leftovers of finished processes when maintaining the
+cluster; do not delete records of live workers. A hung shared filesystem does
+not block HTTP, but it can delay the collector's graceful shutdown until the
+file operation returns.
 
-## HTTP 307 и защита от циклов
+## HTTP 307 and loop protection
 
-Сервер отвечает `307 Temporary Redirect`, `Location` и `Cache-Control: no-store`
-до исполнения обработчика приложения. HTTP/1-соединение закрывается, поэтому
-большое тело и `Expect: 100-continue` не требуется сначала дочитывать на
-перегруженном узле. Клиент, следующий 307, повторяет исходный метод и тело.
-Реализован режим редиректа; внутреннего проксирования между узлами здесь нет.
+The server answers with `307 Temporary Redirect`, `Location` and
+`Cache-Control: no-store` before the application handler runs. The HTTP/1
+connection is closed, so a large body and `Expect: 100-continue` do not have
+to be fully read on the overloaded node first. A client that follows the 307
+repeats the original method and body. Only the redirect mode is implemented;
+there is no internal proxying between nodes.
 
-К исходному raw URL добавляется `__zhttpd_lb=1`. Например:
+`__zhttpd_lb=1` is appended to the original raw URL. For example:
 
 ```text
 POST /upload?name=a%2Fb
 307 Location: https://node-b.example/upload?name=a%2Fb&__zhttpd_lb=1
 ```
 
-Принимающий узел распознаёт маркер, удаляет добавленный суффикс из target/query
-и обрабатывает запрос локально **без повторной балансировки**, даже если уже
-сам перегружен. Метод, тело, percent encoding и порядок исходных параметров
-сохраняются. Защита не зависит от переноса произвольного response header
-клиентом. Для балансировки разрешён ровно один переход; обычные редиректы самого
-приложения имеют собственную семантику.
+The receiving node recognizes the marker, strips the added suffix from the
+target/query and handles the request locally **without balancing again**, even
+if it is already overloaded itself. Method, body, percent-encoding and the
+order of the original parameters are preserved. Protection does not depend on
+the client forwarding an arbitrary response header. Exactly one hop is allowed
+for balancing; ordinary application redirects keep their own semantics.
 
-Имя `__zhttpd_lb` зарезервировано. Наличие любого его значения запрещает
-балансировку; неизвестные значения не интерпретируются как адрес или разрешение
-доступа. Это не аутентификационный токен. Клиент может сам запросить локальную
-обработку, как и при отсутствии здорового соседа. Origin-form URL с fragment
-и absolute-form request targets остаются локальными.
+The name `__zhttpd_lb` is reserved. Any value of it forbids balancing; unknown
+values are not treated as an address or an access grant. This is not an
+authentication token. A client can also request local handling itself, just as
+when no healthy neighbor exists. Origin-form URLs with a fragment and
+absolute-form request targets stay local.
 
-Клиент и промежуточные прокси должны сохранять служебный параметр. Приложения
-с подписями URL или внешними редиректами, копирующими только часть query, требуют
-учёта этого механизма. При переходе на другой origin клиент может не переносить
-cookies или Authorization; настройте общую модель сессий приложения. 307
-гарантирует сохранение метода и тела по протоколу, но не автоматический перенос
-учётных данных между хостами. Не используйте общий файловый бэкенд как публичный
-источник произвольных redirect URL: адреса берутся только из конфигурации.
+Clients and intermediate proxies must preserve the service parameter.
+Applications that sign URLs, or external redirects that copy only part of the
+query, need to account for this mechanism. When the hop is to another origin,
+the client may not carry cookies or Authorization; configure a shared
+application session model. 307 guarantees that the method and body are
+preserved by the protocol, not that credentials are transferred automatically
+between hosts. Do not use the shared file backend as a public source of
+arbitrary redirect URLs: addresses come only from configuration.
 
-## Проверка
+## Verification
 
 ```bash
 zig build test-load-balancer
@@ -164,7 +174,8 @@ zig build test-load-balancer-e2e
 zig build test
 ```
 
-E2E требует Python standard library и `curl`. Запускает два настоящих инстанса,
-проверяет суммирование двух workers, POST/PUT/PATCH/DELETE и бинарное тело,
-`Expect: 100-continue`, смену нагрузки между переходами, TTL остановленного
-worker, перегрузку всех узлов, потерю/возврат бэкенда, reload и очистку файлов.
+The E2E suite needs Python's standard library and `curl`. It starts two real
+instances and checks summing of two workers, POST/PUT/PATCH/DELETE and a
+binary body, `Expect: 100-continue`, load changing between hops, TTL of a
+stopped worker, overload of every node, loss and return of the backend, reload
+and file cleanup.

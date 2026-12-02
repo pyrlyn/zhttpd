@@ -36,6 +36,8 @@ python3 tests/h3_client.py 127.0.0.1 8443 --requests 32 --size 612
 
 | File | Contents |
 |---|---|
+| `root.zig` | Package root |
+| `clock.zig` | Monotonic clock helper for callers, tests and benchmarks |
 | `wire.zig` | varints, readers and writers |
 | `packet.zig` | long/short headers, packet number encoding |
 | `crypto.zig` | initial secrets, key update, AEAD and header protection |
@@ -49,6 +51,7 @@ python3 tests/h3_client.py 127.0.0.1 8443 --requests 32 --size 612
 | `udp.zig` | `recvmmsg`/`sendmmsg` with PKTINFO and GSO on Linux, `recvmsg`/`sendmsg` elsewhere |
 | `qpack.zig`, `qpack_tables.zig` | static-table QPACK with Huffman coding |
 | `h3.zig` | HTTP/3 sessions, control streams, request API, GOAWAY |
+| `bench_crypto.zig` | Packet-protection microbenchmark (`zig build bench-crypto`) |
 
 ## HTTP/3 API
 

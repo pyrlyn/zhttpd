@@ -1,7 +1,13 @@
 # zhttpd bench progress
 
+This note records the 2026-11-10 HTTP/1.1 comparison campaign. The local scratch
+tree used at the time was later published as https://github.com/pyrlyn/zhttpd.
+HTTP/2, HTTP/3 and the Apache, OpenLiteSpeed and Caddy configuration adapters
+were out of scope for that campaign; they are part of the current tree. Later
+measurements are in [H2-H3-OPTIMIZATION.md](H2-H3-OPTIMIZATION.md) and related
+reports.
+
 Updated: 2026-11-10 11:22 Europe/Kiev (EET, UTC+2).
-Scratch tree: `~/Grok/zig-http-server` (local git, no commits, no GitHub repo/PR).
 Host: Darwin, Apple M3 Max 16 CPU / 64 GiB, already running Lima `default` (4 GiB) and `tc-prod-1`/`tc-prod-2` (6 GiB each). `infra-test` is stopped. Those VMs are not touched.
 
 
@@ -15,7 +21,7 @@ Host: Darwin, Apple M3 Max 16 CPU / 64 GiB, already running Lima `default` (4 Gi
 - Official Linux ABBA run finished (exit 0, ports freed): `bench/results/20261110-090437-linux/`. Combined report: `bench/RESULTS.md`. Exact Linux conf: `bench/results/20261110-090437-linux/nginx.conf` (`use epoll`, `reuseport`, TLS 1.3, `http2 off`).
 - Linux (4 vCPU, load ~3–7, tight spreads): small HTTP keep-alive zhttpd 341k / nginx 289k / dusty 200k (c64); 1 MiB HTTP tied at 11.5k; handshake HTTPS-noka essentially tied (zhttpd 9.77k / nginx 10.05k / dusty 9.72k). dusty leads only on `/baseline11` (409k vs zhttpd 407k).
 - `limactl stop zhttpd-bench` only; instance left on disk. `default`, `infra-test`, Colima, and `tc-*` were not started, stopped, or edited by this work.
-- Still out of scope: Apache, HTTP/2, HTTP/3, io_uring, GitHub repo/PR. A quieter Mac rerun would tighten the macOS tables but is not required for the Linux comparison.
+- Still out of scope for this campaign: an Apache *binary* comparison, HTTP/2, HTTP/3, io_uring. (A quieter Mac rerun would tighten the macOS tables but is not required for the Linux comparison.) The current zhttpd tree has since added HTTP/2, HTTP/3 and Apache/OpenLiteSpeed/Caddy config adapters.
 
 ## Latest (11:05 EET)
 
@@ -51,7 +57,7 @@ Host: Darwin, Apple M3 Max 16 CPU / 64 GiB, already running Lima `default` (4 Gi
 
 ## Do not redo
 
-- Zig server (`zhttpd`) already parses a real nginx.conf, serves static files, speaks HTTP/1.0+1.1 and TLS 1.3 (OpenSSL 3.5.9), uses kqueue on macOS and epoll on Linux, honours `reuseport`, `ssl_session_cache`, `ssl_protocols`, `http2 off` (warn + ignore), sendfile, open_file_cache, etc.
+- Zig server (`zhttpd`) already parses a real nginx.conf, serves static files, speaks HTTP/1.0+1.1 and TLS 1.3 (OpenSSL 3.5.9), uses kqueue on macOS and epoll on Linux, honours `reuseport`, `ssl_session_cache`, `ssl_protocols`, `http2 off` (then warn + ignore; HTTP/2 and HTTP/3 have since been implemented), sendfile, open_file_cache, etc.
 - nginx 1.30.6 and oha 1.16.0 are already built under `tools/` from `deps/` (no brew).
 - Self-signed certs live in `bench/certs/` and are gitignored (`*` except `.gitignore`). Regenerator: `scripts/gen-certs.sh`.
 - HttpArena `dusty-tuned` is cloned at `bench/competitors/HttpArena` (commit `5646c1d2a4f4656073430ce55ed39a5c9c2e6749`), patched for `PORT`/`TLS_PORT`/`STATIC_DIR` (and already reads `TLS_CERT`/`TLS_KEY`), built `--release=fast`.
@@ -75,7 +81,7 @@ Host: Darwin, Apple M3 Max 16 CPU / 64 GiB, already running Lima `default` (4 Gi
 4. Create a **new** dedicated Lima VM named `zhttpd-bench` only (Ubuntu 24.04, 4 CPU / 4 GiB). Do **not** start, stop, or edit `default`, `infra-test`, Colima, or `tc-prod-*`.
 5. Inside that VM: build Linux binaries under `tools/linux/` and `zig-out-linux/` (do not overwrite Darwin binaries), run the same bench with `use epoll;` + `reuseport`.
 6. Apache is out of scope until asked (“Apache later”).
-7. No GitHub repo, no PR, no brew, no system sysctl changes.
+7. No brew, no system sysctl changes. (The tree has since been published as pyrlyn/zhttpd.)
 
 ## Notes for the next interrupt
 

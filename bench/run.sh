@@ -301,7 +301,6 @@ for label, path in zip(('zhttpd', 'nginx', 'zhttpd-baseline', 'oha'), sys.argv[1
             print(f'{label}_sha256: {hashlib.file_digest(binary, "sha256").hexdigest()}')
 PY
   LEADER_SRC="$BENCH/competitors/HttpArena"
-[ -d "$LEADER_SRC" ] || LEADER_SRC="/Users/listepo/Grok/zig-http-server/bench/competitors/HttpArena"
 echo "leader: $LEADER_NAME ($(git -C "$LEADER_SRC" log -1 --format=%H 2>/dev/null))"
   echo "duration=${DURATION}s warmup=${WARMUP}s keepalive-off=${NOKA_N} requests reps=$REPS servers=[$SERVERS]"
   echo "workers=$WORKERS server_cpus=${SERVER_CPUS:-unbound} load_cpus=${LOAD_CPUS:-unbound} scenario_filter=${SCENARIO_FILTER:-all}"
