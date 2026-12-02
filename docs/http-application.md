@@ -1,5 +1,7 @@
 # Native HTTP applications and server policies
 
+[Documentation index](../README.md#documentation)
+
 The `http_sdk` build module runs synchronous Zig handlers on the existing zhttpd
 worker. It uses the same request framing, body limits, timeouts, logging, static
 file handlers and optional TLS/HTTP/2/HTTP/3 transports as the executable.

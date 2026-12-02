@@ -1,8 +1,11 @@
-# Конфигурация zhttpd
+# zhttpd configuration
 
-По умолчанию сервер читает `config.toml`. Пути в нём разрешаются относительно
-каталога этого файла; `server.prefix` меняет корень путей для ресурсов и журналов.
-`server.config` всегда отсчитывается от каталога TOML. Проверка без запуска:
+[Documentation index](../README.md#documentation)
+
+By default the server reads `config.toml`. Paths in it are resolved relative to
+that file's directory; `server.prefix` changes the path root for resources and
+logs. `server.config` is always resolved from the TOML directory. Check without
+starting:
 
 ```sh
 mise run build
@@ -10,7 +13,7 @@ mise exec -- zig-out/bin/zhttpd -t -c config.toml
 mise exec -- zig-out/bin/zhttpd -c config.toml
 ```
 
-## Выбор совместимости и модулей
+## Compatibility and modules
 
 ```toml
 [modules]
@@ -32,130 +35,134 @@ compatibility = "nginx"
 config = "nginx.conf"
 prefix = "."
 pid = "server.pid"
-auto_reload = true # по умолчанию
+auto_reload = true # default
 ```
 
-`server.compatibility` **обязателен**: `self`, `nginx`, `apache`, `litespeed`
-или `caddy`. Неизвестное значение, отсутствующий выбор и выключенный выбранный
-адаптер — ошибки. Для внешних форматов обязателен `server.config`; для `self`
-он запрещён. Таблицы `http` разрешены только при `self`.
+`server.compatibility` is **required**: `self`, `nginx`, `apache`, `litespeed`
+or `caddy`. An unknown value, a missing choice, and a disabled selected
+adapter are errors. External formats require `server.config`; for `self` it is
+forbidden. `http` tables are allowed only with `self`.
 
-Все перечисленные модули по умолчанию включены. Переключатели управляют
-конфигурацией и выполнением, а не исключают код из бинарного файла. Выключение
-`http` запрещает запуск HTTP-сервера. WSGI требует также `fastcgi`. Ссылка на
-выключенный обработчик — ошибка, в том числе после импорта nginx. Выключение
-`logging` отключает журналы запросов и ошибок рабочих процессов; диагностика
-запуска и управляющего процесса остаётся на stderr. Явный `[logging]` при
-`modules.logging=false` считается ошибкой.
+Every listed module is on by default. The switches control configuration and
+execution; they do not strip code from the binary. Turning `http` off forbids
+starting the HTTP server. WSGI also requires `fastcgi`. A reference to a
+disabled handler is an error, including after an nginx import. Turning
+`logging` off disables request and worker error logs; startup and master-process
+diagnostics still go to stderr. An explicit `[logging]` table with
+`modules.logging=false` is an error.
 
-Для старых сценариев `-c nginx.conf` продолжает выбирать nginx без TOML.
-`--compatibility apache|litespeed|caddy -c FILE` выбирает другой прямой формат;
-переключатели модулей доступны через TOML.
+For older workflows, `-c nginx.conf` still selects nginx without TOML.
+`--compatibility apache|litespeed|caddy -c FILE` selects another direct format;
+module switches are available through TOML. `compatibility = "self"` requires
+a `.toml` file.
 
-## Автоматический reload
+## Automatic reload
 
-По умолчанию master отслеживает `config.toml`, выбранный `server.config` и
-конфигурационные зависимости загрузчика:
+By default the master watches `config.toml`, the selected `server.config`, and
+the loader's configuration dependencies:
 
-| Режим | Отслеживаемые зависимости |
+| Mode | Watched dependencies |
 | --- | --- |
-| `self` | Нативные настройки в TOML |
-| nginx | Основной конфиг и рекурсивные `include`, в том числе glob-шаблоны |
-| Apache | Основной конфиг, `Include` и `IncludeOptional`, включая glob-шаблоны |
-| OpenLiteSpeed | `httpd_config.conf` и файлы виртуальных хостов из `configFile` |
-| Caddy | Caddyfile и рекурсивные `import`, включая glob-шаблоны |
+| `self` | Native settings in TOML |
+| nginx | The main config and recursive `include`, including glob patterns |
+| Apache | The main config, `Include` and `IncludeOptional`, including glob patterns |
+| OpenLiteSpeed | `httpd_config.conf` and virtual-host files from `configFile` |
+| Caddy | The Caddyfile and recursive `import`, including glob patterns |
 
-Прямой запуск с `--compatibility ... -c FILE` тоже включает наблюдение.
-Поддерживаются те же формы include/glob, что и у соответствующего адаптера;
-для OpenLiteSpeed отслеживается его нативный формат.
+Starting directly with `--compatibility ... -c FILE` also enables watching.
+The same include/glob forms as the corresponding adapter are supported; for
+OpenLiteSpeed its native format is watched.
 
-Содержимое проверяется не чаще одного раза в 250 мс. После обнаружения изменения master ждёт
-500 мс без новых изменений, затем выполняет обычный безопасный reload. Обычно
-сохранение применяется примерно за секунду; выпуск новых сертификатов ACME
-может занять больше времени. PID master остаётся прежним, workers заменяются
-плавно. Проверка по содержимому замечает изменения при сохранённых размере и
-mtime, атомарную замену файла и смену symlink. Сохранение идентичного содержимого
-или `touch` не вызывает reload.
+Content is checked at most once every 250 ms. After a change is detected, the
+master waits 500 ms without further changes, then performs the ordinary safe
+reload. A save is usually applied in about a second; issuing new ACME
+certificates can take longer. The master PID stays the same; workers are
+replaced gracefully. The content check notices changes that keep the same size
+and mtime, an atomic file replacement, and a symlink retarget. Saving identical
+content or `touch` does not trigger a reload.
 
-Добавление/удаление файлов, совпадающих с include/import glob, также вызывает
-reload, даже если шаблон первоначально не находил файлов. При ошибке остаётся
-рабочая конфигурация. Наблюдатель сохраняет зависимости последней попытки,
-включая отсутствующие файлы: их создание или исправление конфигурационного
-файла автоматически запускает следующую попытку. Одна и та же ошибка без
-изменений не повторяется в цикле. После успешного применения удалённые из
-конфигурации зависимости перестают отслеживаться.
+Adding or removing files that match an include/import glob also triggers a
+reload, even if the pattern initially matched no files. On error the working
+configuration is kept. The watcher retains the dependencies of the last
+attempt, including missing files: creating them or fixing the configuration
+file automatically starts the next attempt. The same error is not retried in a
+loop when nothing changed. After a successful apply, dependencies removed from
+the configuration are no longer watched.
 
-Сертификаты, приватные ключи, файлы паролей TLS и `dns_env_file` также отслеживаются во всех режимах,
-включая прямые нативные конфиги. Статические ресурсы и журналы не отслеживаются.
-Правила ротации TLS и credentials описаны ниже.
+Certificates, private keys, TLS password files and `dns_env_file` are also
+watched in every mode, including direct native configs. Static resources and
+logs are not watched. TLS and credential rotation rules are described below.
 
-Для отключения задайте `[server] auto_reload = false`. Это значение применяется
-вместе с новой конфигурацией. Пока наблюдение выключено, повторное включение
-требует `-s reload` либо SIGHUP. Ручной reload всегда доступен и не ждёт задержку
-наблюдателя. Задержка объединяет близкие сохранения, но не делает несколько
-файлов одной транзакцией: для согласованных массовых правок можно временно
-отключить наблюдение и применить готовый набор ручным reload.
+To disable watching, set `[server] auto_reload = false`. That value is applied
+together with the new configuration. While watching is off, turning it back on
+requires `-s reload` or SIGHUP. A manual reload is always available and does
+not wait for the watcher delay. The delay coalesces close saves, but does not
+make several files one transaction: for a consistent bulk edit you can
+temporarily disable watching and apply the finished set with a manual reload.
 
-### Сертификаты, ключи и DNS credentials
+### Certificates, keys and DNS credentials
 
-Наблюдение охватывает ручные пары TLS из нативных конфигов / `[http.tls]`,
-файлы всех сертификатов `[[acme.certificates]]` (включая дополнительные SNI-пары),
-файлы паролей TLS и env-файл DNS-провайдера каждой записи. Используется тот же `server.auto_reload`,
-проверка содержимого и задержка после сохранения. Создание/восстановление,
-атомарная замена файла, symlink и изменение его целевого файла поддерживаются.
-Переписывание тех же байтов не вызывает повторный reload.
+Watching covers manual TLS pairs from native configs / `[http.tls]`, the files
+of every `[[acme.certificates]]` certificate (including extra SNI pairs), TLS
+password files, and each record's DNS provider env file. The same
+`server.auto_reload`, content check and post-save delay are used. Creation and
+restoration, atomic file replacement, a symlink and a change of its target are
+supported. Rewriting the same bytes does not trigger another reload.
 
-При раздельном сохранении сертификата и ключа новая конфигурация включается
-только после успешной загрузки TLS и проверки соответствия приватного ключа
-сертификату. Повреждённый PEM, несовпадающая пара или отсутствующий ручной файл
-оставляют текущие workers и их TLS-контексты активными. Зашифрованные PEM-ключи
-поддерживаются с файлом пароля; неверный пароль или отсутствие источника пароля
-отклоняет новую конфигурацию без интерактивного запроса. Исправление файла
-автоматически повторяет проверку. Для отсутствующей managed-пары ACME может
-выпустить сертификат в фоне, как при обычном reload. Успешное переключение
-обновляет новые соединения, включая SNI, HTTP/2 и HTTP/3, без смены PID master.
+When the certificate and key are saved separately, the new configuration is
+enabled only after a successful TLS load and a check that the private key
+matches the certificate. A damaged PEM, a mismatched pair, or a missing manual
+file leaves the current workers and their TLS contexts in service. Encrypted
+PEM keys are supported with a password file; a wrong password or a missing
+password source rejects the new configuration without an interactive prompt.
+Fixing the file automatically retries the check. For a missing managed ACME
+pair the server may issue a certificate in the background, as on an ordinary
+reload. A successful switch updates new connections, including SNI, HTTP/2 and
+HTTP/3, without changing the master PID.
 
-Изменение `dns_env_file` ставит проверку **соответствующего сертификата** в очередь
-сразу после успешного reload; часы ожидания `check_interval_seconds` не нужно
-выжидать заново. Другие записи сохраняют свои сроки. Выпуск/продление всё равно
-следует `renew_before_days`: изменение credentials не принуждает к перевыпуску
-ещё не требующего продления сертификата. Если файл используют несколько записей,
-проверяются все эти записи. Значения читаются lego в дочернем процессе; окружение
-master не меняется. Наблюдатель не выводит содержимое ключей или env-файлов в журнал.
+A change to `dns_env_file` queues a check of **the corresponding certificate**
+immediately after a successful reload; the `check_interval_seconds` wait does
+not have to elapse again. Other records keep their schedules. Issuance and
+renewal still follow `renew_before_days`: a credential change does not force
+reissuance of a certificate that is not yet due. If several records share the
+file, all of those records are checked. Values are read by lego in a child
+process; the master's environment is not changed. The watcher does not log the
+contents of keys or env files.
 
-Отсутствующий или пустой env-файл отклоняет новую конфигурацию, сохраняя HTTPS.
-Неподходящие credentials могут быть отклонены самим lego или DNS API; текущие
-сертификаты при этом сохраняются. Исправление только env-файла запускает новую
-попытку автоматически, в том числе для файла, отсутствовавшего при добавлении
-сертификата. Если внешняя причина ошибки устранена без изменения файлов,
-немедленную повторную проверку можно запросить изменением содержимого соответствующего
-env-файла (например, комментария). Обычный reload без изменения credentials
-сохраняет срок следующей проверки уже действующего сертификата.
+A missing or empty env file rejects the new configuration and keeps HTTPS. Unsuitable credentials may be rejected by lego itself or the DNS API; current
+certificates are kept. Fixing only the env file starts a new attempt
+automatically, including for a file that was missing when the certificate was
+added. If the external cause of a failure is fixed without changing files, an
+immediate recheck can be requested by changing the corresponding env file's
+content (for example, a comment). An ordinary reload without a credential
+change keeps the next-check schedule of an already working certificate.
 
-Записываемая текущим заданием lego пара временно исключается из проверки файлов.
-После завершения дочернего процесса учитывается конечное состояние, и результат
-проходит обычную проверку TLS. Это предотвращает reload из-за промежуточных записей
-и циклы продления. Если credentials изменились во время задания, новая проверка
-ожидает освобождения единственного слота ACME; завершение старого задания не
-переносит её на старый срок. Конфигурация, использующая записываемую пару, также
-ждёт завершения процесса. После удаления записи её отдельные файлы перестают
-отслеживаться, если больше нигде не используются.
+A pair that the current lego job is writing is temporarily excluded from file
+checks. After the child process exits, the final state is considered and the
+result goes through the ordinary TLS check. That prevents a reload from
+intermediate writes and renewal loops. If credentials change during a job, the
+new check waits for the single ACME slot to become free; completion of the old
+job does not move it onto the old schedule. A configuration that uses a pair
+being written also waits for the process to finish. After a record is removed,
+its separate files are no longer watched if nothing else uses them.
 
-### Зашифрованные приватные PEM-ключи
+### Encrypted private PEM keys
 
-Общая таблица `[tls]` доступна при `self`, `nginx`, `apache`, `litespeed` и `caddy`:
+The shared `[tls]` table is available with `self`, `nginx`, `apache`,
+`litespeed` and `caddy`:
 
 ```toml
 [server]
-compatibility = "nginx" # также apache, litespeed или caddy
-config = "nginx.conf"  # нативный файл выбранного адаптера
+compatibility = "nginx" # also apache, litespeed or caddy
+config = "nginx.conf"  # native file of the selected adapter
 
 [tls]
 password_file = "secrets/tls-passwords.txt"
 ```
 
-Сертификат и зашифрованный ключ задаются обычными директивами выбранного сервера.
-Для `self` пути и пароль можно указать в собственном формате:
+The certificate and encrypted key are set with the ordinary directives of the
+selected server. For `self`, the paths and password can be set in the native
+format:
 
 ```toml
 [server]
@@ -172,41 +179,44 @@ key = "certs/private-encrypted.pem"
 password_file = "secrets/tls-passwords.txt"
 ```
 
-`http.tls.password_file` имеет приоритет над общим `tls.password_file`.
-Оба TOML-пути разрешаются относительно `server.prefix`, а без него — каталога TOML.
-Пустое значение пути запрещено. В nginx поддерживается `ssl_password_file FILE;`
-в `http` и `server`: сервер наследует значение из `http`, собственная директива
-заменяет его. Нативная директива имеет приоритет над общим TOML-значением и работает
-также при прямом `-c nginx.conf`. Её относительный путь отсчитывается от каталога
-основного nginx-конфига, как у `ssl_certificate_key`. Apache, OpenLiteSpeed и Caddy
-получают пароль через общий `[tls]` в TOML; команды вроде Apache `SSLPassPhraseDialog`
-для получения пароля не исполняются.
+`http.tls.password_file` takes priority over the shared `tls.password_file`.
+Both TOML paths are resolved from `server.prefix`, or from the TOML directory
+if there is no prefix. An empty path is forbidden. In nginx,
+`ssl_password_file FILE;` is supported in `http` and `server`: a server
+inherits the `http` value, and its own directive replaces it. The native
+directive takes priority over the shared TOML value and also works with a
+direct `-c nginx.conf`. Its relative path is resolved from the main nginx
+config directory, like `ssl_certificate_key`. Apache, OpenLiteSpeed and Caddy
+get the password through the shared `[tls]` in TOML; commands such as Apache
+`SSLPassPhraseDialog` are not executed to obtain a password.
 
-Файл содержит один пароль на строку. Допускаются LF, CRLF и последняя строка без
-перевода строки. Пустые строки пропускаются; пробелы, кавычки и `#` — части пароля,
-а не синтаксис комментариев или env-файла. Пароли пробуются последовательно для
-каждого ключа: один файл может содержать разные пароли для SNI-сертификатов.
-Поддерживаются зашифрованные PKCS#8 и традиционные PEM-ключи, читаемые OpenSSL.
-Незашифрованные ключи продолжают работать без этой настройки.
+The file contains one password per line. LF, CRLF and a last line without a
+newline are accepted. Empty lines are skipped; spaces, quotes and `#` are part
+of the password, not comment or env-file syntax. Passwords are tried in order
+for each key: one file may hold different passwords for SNI certificates.
+Encrypted PKCS#8 and traditional PEM keys readable by OpenSSL are supported.
+Unencrypted keys continue to work without this setting.
 
-Лимиты: обычный файл до 64 КиБ, до 64 непустых строк, до 1023 байт на пароль;
-байт NUL запрещён. FIFO и устройства отклоняются без ожидания ввода. Ограничьте
-доступ к файлу учётной записью сервера (например, права `0600`). Значения паролей
-не включаются в `-T` и диагностику; временный буфер паролей очищается после загрузки
-ключа, TLS-контекст не хранит ссылку на него.
+Limits: a regular file up to 64 KiB, up to 64 non-empty lines, up to 1023
+bytes per password; a NUL byte is forbidden. FIFOs and devices are rejected
+without waiting for input. Restrict access to the file to the server account
+(for example mode `0600`). Password values are not included in `-T` or
+diagnostics; the temporary password buffer is cleared after the key is loaded,
+and the TLS context does not keep a reference to it.
 
-Файл пароля автоматически отслеживается вместе с ключом, в том числе через symlink.
-Неверный пароль, удаление, пустой или повреждённый файл сохраняют прежние TLS-контексты;
-исправление только файла пароля запускает новую попытку. Для ротации можно сначала
-записать в файл старый и новый пароль, затем заменить зашифрованный ключ и сертификат,
-а после успешного reload удалить старый пароль. Для раздельного сохранения действует
-тот же принцип: новая конфигурация применяется целиком только после проверки всех
-TLS-пар. PID master не меняется; новые соединения используют новые контексты.
-`server.auto_reload = false` отключает и наблюдение за паролями.
+The password file is watched automatically together with the key, including
+through a symlink. A wrong password, deletion, or an empty or damaged file
+keeps the previous TLS contexts; fixing only the password file starts a new
+attempt. For rotation you can first write the old and new passwords into the
+file, then replace the encrypted key and certificate, and after a successful
+reload remove the old password. The same rule applies to separate saves: the
+new configuration is applied as a whole only after every TLS pair has been
+checked. The master PID does not change; new connections use the new
+contexts. `server.auto_reload = false` also disables password watching.
 
-#### Отдельные файлы паролей для SNI-сертификатов
+#### Separate password files for SNI certificates
 
-Для ручных ключей добавьте записи в TOML-обёртку любого режима совместимости:
+For manual keys, add records to the TOML wrapper of any compatibility mode:
 
 ```toml
 [[tls.certificates]]
@@ -218,17 +228,18 @@ key = "certs/api.key"
 password_file = "secrets/api.pass"
 ```
 
-Эти записи назначают пароли уже настроенным ручным ключам; сертификаты и виртуальные
-хосты по-прежнему задаются нативным конфигом или `[http.tls]`. Оба пути отсчитываются
-от `server.prefix`, а без него — от каталога TOML. Путь `key` после нормализации
-`.`/`..` должен совпасть с путём ключа, полученным от адаптера. Symlink не раскрывается
-при сопоставлении: укажите путь, используемый в конфигурации. Если один ключ используют
-несколько виртуальных хостов, настройка применяется ко всем. Повторная запись для
-того же ключа, неизвестный ключ, пустые или пропущенные поля — ошибки конфигурации.
-Индивидуальная запись имеет приоритет над `http.tls.password_file`, nginx
-`ssl_password_file` и общим `tls.password_file`.
+These records assign passwords to already configured manual keys; certificates
+and virtual hosts are still set by the native config or `[http.tls]`. Both
+paths are resolved from `server.prefix`, or from the TOML directory if there
+is no prefix. After `.`/`..` normalisation, the `key` path must match the key
+path obtained from the adapter. Symlinks are not followed when matching: give
+the path used in the configuration. If several virtual hosts use one key, the
+setting applies to all of them. A repeated record for the same key, an unknown
+key, or empty or missing fields are configuration errors. A per-key record
+takes priority over `http.tls.password_file`, nginx `ssl_password_file` and
+the shared `tls.password_file`.
 
-У сертификатов Let's Encrypt пароль задаётся непосредственно в своей записи:
+For Let's Encrypt certificates the password is set on the record itself:
 
 ```toml
 [[acme.certificates]]
@@ -246,29 +257,32 @@ accept_terms = true
 password_file = "secrets/api.pass"
 ```
 
-`acme.certificates.password_file` действует только для ключа этой записи и имеет
-приоритет над настройками виртуального хоста и общим `[tls]`. Он также доступен
-в одиночном `[acme]`. Для управляемых ключей используйте этот параметр, а не
-`[[tls.certificates]]`. Если индивидуальной настройки нет, используется прежний
-файл паролей виртуального хоста или общий файл. Пароли соседних SNI-записей никогда
-не подставляются друг вместо друга.
+`acme.certificates.password_file` applies only to that record's key and takes
+priority over virtual-host settings and the shared `[tls]`. It is also
+available on a single `[acme]` table. For managed keys use this setting, not
+`[[tls.certificates]]`. If there is no per-record setting, the previous
+virtual-host or shared password file is used. Neighbouring SNI records never
+borrow one another's passwords.
 
-Все используемые файлы паролей отслеживаются автоматически. Изменение содержимого,
-замена пути в TOML и перестановка записей применяются через безопасный reload.
-При ошибке любой пары сохраняется вся действующая конфигурация. Новый отсутствующий
-файл продолжает отслеживаться после отклонённого reload: его создание повторяет
-проверку. После успешного удаления или замены настройки старый файл перестаёт
-отслеживаться, если его больше никто не использует. Удаление индивидуальной
-настройки возвращает общий пароль; он тоже должен подходить к ключу.
+Every password file in use is watched automatically. A content change, a path
+change in TOML, and a rearrangement of records are applied through a safe
+reload. A failure of any pair keeps the entire working configuration. A new
+missing file continues to be watched after a rejected reload: creating it
+retries the check. After a setting is successfully removed or replaced, the
+old file is no longer watched if nothing else uses it. Removing a per-record
+setting falls back to the shared password; that password must also fit the
+key.
 
-Без `encrypt_key` файл пароля используется только загрузчиком TLS и не меняет
-сроки проверки DNS/ACME. Автоматическое шифрование включается отдельно, как описано ниже.
+Without `encrypt_key`, the password file is used only by the TLS loader and
+does not change DNS/ACME check schedules. Automatic encryption is enabled
+separately, as described below.
 
-#### Автоматическое шифрование ключей Let's Encrypt
+#### Automatic encryption of Let's Encrypt keys
 
-Включите `encrypt_key = true` у нужных записей. Каждая такая запись требует свой
-явно указанный `password_file`; общий `[tls]` не заменяет этот обязательный параметр.
-Настройки работают в `self`, nginx, Apache, OpenLiteSpeed и Caddy, с HTTP-01 и DNS-01:
+Turn on `encrypt_key = true` for the records that need it. Each such record
+requires its own explicitly set `password_file`; the shared `[tls]` does not
+replace this required setting. The settings work in `self`, nginx, Apache,
+OpenLiteSpeed and Caddy, with HTTP-01 and DNS-01:
 
 ```toml
 [[acme.certificates]]
@@ -288,160 +302,170 @@ encrypt_key = true
 password_file = "secrets/api.pass"
 ```
 
-То же поле доступно в одиночном `[acme]`. По умолчанию `encrypt_key = false`, чтобы
-существующие настройки загрузки зашифрованных ключей сохраняли своё поведение.
-Файлы паролей создаются администратором; сервер не генерирует и не перезаписывает их.
-Для шифрования берётся **первая непустая строка**. Остальные строки используются
-для чтения предыдущего ключа при ротации. Пароли не передаются в аргументах команд,
-окружении или журналах lego.
+The same field is available on a single `[acme]` table. `encrypt_key` defaults
+to `false`, so existing settings for loading already-encrypted keys keep their
+behaviour. Password files are created by the administrator; the server does
+not generate or overwrite them. Encryption uses the **first non-empty line**.
+The remaining lines are used to read the previous key during rotation.
+Passwords are not passed in command arguments, the environment, or lego logs.
 
-Lego выполняет выпуск/продление в отдельном временном каталоге с правами `0700`.
-Там на время задания находятся незашифрованный ключ и служебные данные lego;
-рабочая пара остаётся неизменной. После успешного выхода клиента сервер проверяет
-цепочку сертификата и соответствие ключа, затем записывает зашифрованный PKCS#8:
-PBES2, AES-256-CBC, PBKDF2-HMAC-SHA256, 200 000 итераций и случайная соль 16 байт.
-Ключ записывается с правами `0600`, каталог поколения — `0700`.
+Lego issues and renews in a separate temporary directory with mode `0700`.
+The unencrypted key and lego's working data stay there for the duration of
+the job; the live pair is left unchanged. After a successful client exit the
+server checks the certificate chain and that the key matches, then writes
+encrypted PKCS#8: PBES2, AES-256-CBC, PBKDF2-HMAC-SHA256, 200,000 iterations
+and a random 16-byte salt. The key is written with mode `0600` and the
+generation directory with `0700`.
 
-Опубликованные пары находятся в `STORAGE/encrypted/NAME/current/NAME.crt` и `.key`.
-`NAME` вычисляется из имён сертификата по обычным правилам ACME. `current` — ссылка
-на полностью записанное поколение. После записи и синхронизации файлов ссылка
-заменяется атомарно; только затем создаются новые TLS-контексты и плавно заменяются
-workers. PID master остаётся прежним. Ошибка lego, неподходящая пара, ошибка
-шифрования/записи, тайм-аут либо изменение пароля во время задания не публикуют
-новую пару и сохраняют действующий HTTPS. Отменённый reload также не публикует
-результат своего задания.
+Published pairs live at `STORAGE/encrypted/NAME/current/NAME.crt` and `.key`.
+`NAME` is computed from the certificate names by the ordinary ACME rules.
+`current` is a link to a fully written generation. After the files are written
+and synced, the link is replaced atomically; only then are new TLS contexts
+created and workers replaced gracefully. The master PID stays the same. A lego
+failure, an unsuitable pair, an encryption or write error, a timeout, or a
+password change during the job does not publish a new pair and keeps working
+HTTPS. A cancelled reload also does not publish the result of its job.
 
-При обычном завершении, ошибке, тайм-ауте и остановке master временный каталог
-удаляется. При тайм-ауте останавливается вся группа процессов задания. После
-аварийного завершения остатки удаляются при следующем запуске задания этого
-сертификата, когда освобождена блокировка; каталог работающего клиента не удаляется.
-Удаление файлов не является гарантированным физическим стиранием данных на диске.
-ACME-ключи учётной записи остаются под управлением lego в `STORAGE/accounts`;
-`encrypt_key` относится к ключам сертификатов.
+On a normal exit, an error, a timeout, or a master stop, the temporary
+directory is removed. On a timeout the entire job process group is stopped.
+After a crash, leftovers are removed when the next job for that certificate
+starts and the lock is free; a directory of a running client is not removed.
+File deletion is not a guaranteed physical wipe of data on disk. ACME account
+keys stay under lego's control in `STORAGE/accounts`; `encrypt_key` applies to
+certificate keys.
 
-При включении `encrypt_key = true` существующая пара из
-`STORAGE/certificates/NAME.crt` и `.key` автоматически переносится в зашифрованное
-хранилище с собственным `password_file` записи. Это локальная операция: lego и CA
-не вызываются, сертификат сохраняется побайтно, приватный ключ остаётся тем же.
-Миграция работает при запуске и reload во всех режимах: `self`, nginx, Apache,
-LiteSpeed и Caddy, включая SAN, wildcard и отдельные SNI-сертификаты. Работающее
-задание старой конфигурации завершается до начала миграции. Если старого кеша нет,
-выполняется обычный выпуск. Неполная пара, символьная ссылка вместо файла или
-повреждённый ключ приводят к ошибке, а не к перевыпуску сертификата.
+When `encrypt_key = true` is turned on, an existing pair at
+`STORAGE/certificates/NAME.crt` and `.key` is migrated automatically into the
+encrypted store with that record's own `password_file`. This is a local
+operation: lego and the CA are not called, the certificate is kept
+byte-for-byte, and the private key stays the same. Migration works at start
+and reload in every mode: `self`, nginx, Apache, LiteSpeed and Caddy,
+including SAN, wildcard and separate SNI certificates. A running job from the
+old configuration finishes before migration starts. If there is no old cache,
+ordinary issuance runs. An incomplete pair, a symlink instead of a file, or a
+damaged key is an error, not a reason to reissue the certificate.
 
-Старые файлы удаляются только после применения всей конфигурации: проверки TLS,
-подготовки слушателей и запуска новых workers. Ошибка пароля, занятого порта или
-другого сертификата сохраняет старый кеш и действующий HTTPS. До успешной очистки
-можно вернуть прежнюю конфигурацию с `encrypt_key = false`. После очистки следует
-использовать зашифрованное хранилище и файл пароля; автоматического обратного
-экспорта незашифрованного ключа нет.
+Old files are removed only after the whole configuration has been applied:
+TLS checks, listener setup and start of the new workers. A password error, a
+busy port, or an error from another certificate keeps the old cache and the
+working HTTPS. Until cleanup succeeds you can return to the previous
+configuration with `encrypt_key = false`. After cleanup, use the encrypted
+store and the password file; there is no automatic reverse export of an
+unencrypted key.
 
-Очистка относится только к снимку файлов выбранного `NAME` с расширениями `.crt`,
-`.key`, `.json`, `.issuer.crt`, `.pem`, `.pfx`. Файлы других сертификатов, учётных
-записей и архивы lego сохраняются. Перед удалением сервер повторно проверяет
-зашифрованную пару, содержимое и идентичность исходных файлов. Изменённый или
-заменённый файл откладывает очистку этой записи; другие записи могут завершить
-миграцию независимо. Очистка также откладывается, если активный ручной TLS-хост
-ещё ссылается на старый сертификат или ключ, в том числе через файловый псевдоним.
-Отложенная очистка записывается в журнал.
+Cleanup covers only the file snapshot of the selected `NAME` with extensions
+`.crt`, `.key`, `.json`, `.issuer.crt`, `.pem` and `.pfx`. Files of other
+certificates, accounts and lego archives are kept. Before deletion the server
+rechecks the encrypted pair, the contents and the identity of the source
+files. A file that changed or was replaced defers cleanup of that record;
+other records may finish migration independently. Cleanup is also deferred if
+an active manual TLS host still refers to the old certificate or key,
+including through a file alias. Deferred cleanup is written to the log.
 
-Манифест `NAME.migration.json` в зашифрованном поколении позволяет продолжить
-очистку после ошибки или перезапуска. При удалении файлы сначала перемещаются в
-закрытый каталог `STORAGE/encrypted/NAME/cleanup`, повторно проверяются и удаляются.
-Оставшиеся после прерывания файлы обрабатываются при следующей успешной активации.
-Изменённый файл возвращается на прежнее место, если оно свободно; иначе сохраняется
-в `cleanup` для восстановления. При включённом `auto_reload` исправление старых
-файлов или удаление ручной ссылки из конфигурации запускает повторную попытку.
-При выключенном — нужен reload через SIGHUP. Удаление означает unlink файлов,
-без гарантии физического стирания на SSD или удаления резервных копий.
+The `NAME.migration.json` manifest in the encrypted generation lets cleanup
+continue after an error or a restart. On deletion the files are first moved
+into a private `STORAGE/encrypted/NAME/cleanup` directory, rechecked and then
+removed. Files left after an interruption are processed at the next successful
+activation. A file that changed is moved back to its previous location if that
+is free; otherwise it is kept in `cleanup` for recovery. With `auto_reload`
+on, fixing the old files or removing a manual reference from the configuration
+starts a retry. With it off, a SIGHUP reload is required. Deletion means
+unlinking the files, with no guarantee of a physical wipe on an SSD or of
+removing backups.
 
-Уже существующее зашифрованное хранилище имеет приоритет: оно не перезаписывается
-старым кешем. Без манифеста миграции старые файлы автоматически не удаляются.
-Первая плановая проверка перенесённого сертификата откладывается на
-`check_interval`, затем продление работает в обычном режиме.
+An already existing encrypted store takes priority: it is not overwritten by
+the old cache. Without a migration manifest, old files are not removed
+automatically. The first scheduled check of a migrated certificate is deferred
+by `check_interval`, then renewal works as usual.
 
-Для смены пароля сначала запишите новый пароль первой строкой, старый — второй.
-При `encrypt_key = true` изменение отслеживаемого файла или его пути запускает
-локальное перешифрование только соответствующего SNI-ключа. Lego и CA не вызываются,
-даже если сертификат уже попадает в окно продления. Сертификат сохраняется побайтно,
-ключевой материал остаётся тем же, меняется только пароль шифрования. Механизм
-одинаков для `self`, nginx, Apache, LiteSpeed и Caddy. Сервер не генерирует пароли
-по таймеру и не перезаписывает файл пароля.
+To change a password, first write the new password as the first line and the
+old one as the second. With `encrypt_key = true`, a change to the watched file
+or its path starts a local re-encryption of only the corresponding SNI key.
+Lego and the CA are not called, even if the certificate already falls in the
+renewal window. The certificate is kept byte-for-byte, the key material stays
+the same, and only the encryption password changes. The mechanism is the same
+for `self`, nginx, Apache, LiteSpeed and Caddy. The server does not generate
+passwords on a timer and does not overwrite the password file.
 
-После проверки всех пар публикуется зашифрованное поколение и выполняется безопасный
-reload. Сообщение `re-encrypted ACME key ... locally; certificate unchanged`
-подтверждает перешифрование, а `reload complete` — применение конфигурации. До
-успешного reload сохраняйте обе строки: публикация пары может предшествовать ошибке
-подготовки слушателей, при этом действующие TLS-контексты продолжают обслуживать
-соединения. После успешного reload можно удалить старую строку. Удаление запасных
-паролей само по себе не перешифровывает ключ повторно и не запускает ACME-проверку.
+After every pair has been checked, an encrypted generation is published and a
+safe reload runs. The message `re-encrypted ACME key ... locally; certificate unchanged`
+confirms re-encryption, and `reload complete` confirms that the configuration
+was applied. Keep both lines until reload succeeds: publishing the pair can
+precede a listener-setup error, while the working TLS contexts continue to
+serve connections. After a successful reload the old line can be removed.
+Removing spare passwords by itself does not re-encrypt the key again and does
+not start an ACME check.
 
-Если убрать старый пароль до перешифрования, сервер не сможет прочитать прежний
-ключ: reload отклоняется до восстановления пароля. Пустой, отсутствующий или
-изменившийся во время перешифрования файл также не применяется. Работающее
-ACME-задание завершается до локальной ротации. При `auto_reload = false` изменения
-применяются через SIGHUP; запуск сервера тоже проверяет необходимость перешифрования.
-`-t` только проверяет конфигурацию и не меняет ключи.
+If the old password is removed before re-encryption, the server cannot read
+the previous key: reload is rejected until the password is restored. An empty,
+missing, or mid-job changed file is also not applied. A running ACME job
+finishes before the local rotation. With `auto_reload = false`, changes are
+applied through SIGHUP; a server start also checks whether re-encryption is
+needed. `-t` only checks the configuration and does not change keys.
 
-Изменение пароля сохраняет сроки плановых ACME-проверок всех записей, включая
-ротируемую. Плановое продление работает независимо; изменение `renew_before_days`
-или `check_interval_seconds` явно ставит проверку соответствующей записи в очередь.
-Проверка без изменений не переписывает ключ и не вызывает цикл reload.
+A password change keeps the scheduled ACME check times of every record,
+including the one being rotated. Scheduled renewal works independently; a
+change to `renew_before_days` or `check_interval_seconds` explicitly queues a
+check of the corresponding record. A check with no changes does not rewrite
+the key and does not cause a reload loop.
 
-После успешной активации конфигурации сервер удаляет старые зашифрованные
-поколения каждого SNI-сертификата из `STORAGE/encrypted/NAME`. Это относится и к
-ротации пароля, и к продлению. `current` сохраняется; его имя, содержимое пары и
-файл пароля сверяются со снимком, сделанным при подготовке новых TLS-контекстов.
-При неудачном reload старые поколения остаются, в том числе при нескольких
-последовательных попытках ротации. Подготовка очередного ACME-задания больше не
-удаляет опубликованные поколения.
+After a configuration is activated successfully, the server removes old
+encrypted generations of each SNI certificate from `STORAGE/encrypted/NAME`.
+This applies to both password rotation and renewal. `current` is kept; its
+name, the pair contents and the password file are checked against the snapshot
+taken when the new TLS contexts were prepared. After a failed reload, old
+generations remain, including after several successive rotation attempts.
+Preparing the next ACME job no longer deletes published generations.
 
-Очистка выполняется под блокировкой записи после запуска новых workers. Каталог
-старого поколения получает журнал `retirement.json` с идентичностями и SHA-256
-его файлов, затем переименовывается из `gen-XXXXXX` в `.retired-gen-XXXXXX`.
-Записи каталога и журнал синхронизируются на диск до удаления файлов. После
-прерывания следующий успешный reload или запуск продолжает очистку: уже удалённые
-файлы пропускаются, перемещённые в `.unlink-N` проверяются повторно. Журнал
-удаляется последним. Старые поколения, созданные предыдущей версией, также
-обрабатываются, если имеют штатное имя и известный набор файлов.
+Cleanup runs under a write lock after the new workers have started. The old
+generation directory gets a `retirement.json` journal with the identities and
+SHA-256 of its files, then is renamed from `gen-XXXXXX` to
+`.retired-gen-XXXXXX`. Directory entries and the journal are synced to disk
+before the files are deleted. After an interruption, the next successful
+reload or start continues cleanup: already deleted files are skipped, and
+files moved to `.unlink-N` are rechecked. The journal is deleted last. Old
+generations created by a previous version are also processed if they have a
+standard name and a known set of files.
 
-Символьные ссылки вместо каталогов или файлов не обходятся. Неизвестные файлы,
-повреждённый журнал либо изменение записанного в журнале файла откладывают
-удаление этого поколения и выводят предупреждение; другие поколения и SNI-записи
-могут очищаться независимо. Если активный ручной TLS-хост ещё использует старый
-сертификат или ключ, в том числе через ссылку, поколение сохраняется. Учитываются
-и файлы, фактически загруженные при активации: перенаправление ссылки с последующим
-неудачным reload не разрешает удалять используемое поколение. Работающие старые workers используют уже
-загруженные TLS-контексты и завершают соединения плавно. Удаление выполняется через
-unlink и не гарантирует физического стирания на SSD или очистки резервных копий.
+Symlinks in place of directories or files are not followed. Unknown files, a
+damaged journal, or a change to a file recorded in the journal defer deletion
+of that generation and emit a warning; other generations and SNI records may
+be cleaned independently. If an active manual TLS host still uses the old
+certificate or key, including through a link, the generation is kept. Files
+actually loaded at activation are also counted: retargeting a link and then
+failing reload does not allow deletion of a generation still in use. Running
+old workers use already loaded TLS contexts and finish connections
+gracefully. Deletion is done with unlink and does not guarantee a physical
+wipe on an SSD or cleanup of backups.
 
-Отложенная очистка автоматически повторяется master-процессом отдельно для каждой
-SNI-записи. Задержки между попытками составляют 1, 2, 4, 8, 16 и затем максимум
-30 секунд. Исправление файла журнала, восстановление исходного файла, устранение
-ошибки доступа или освобождение блокировки не требуют SIGHUP либо изменения
-`config.toml`. Неисправная запись не блокирует очистку остальных. После успеха
-опрос этой записи прекращается; очередная активация снова проверяет старые поколения.
-После перезапуска повтор восстанавливается из каталогов и журналов очистки.
+Deferred cleanup is retried automatically by the master process, separately
+for each SNI record. Delays between attempts are 1, 2, 4, 8, 16 and then a
+maximum of 30 seconds. Fixing the journal file, restoring the original file,
+clearing an access error, or releasing a lock does not require SIGHUP or a
+change to `config.toml`. A failing record does not block cleanup of the
+others. After success, polling of that record stops; the next activation
+checks old generations again. After a restart, retries are restored from the
+cleanup directories and journals.
 
-Повторы работают и при `server.auto_reload = false`, не обращаются к CA, не меняют
-сертификаты, пароли или workers и не инициируют reload. Они используют только
-успешно активированную конфигурацию и её снимок ключей. Во время подготовки новой
-конфигурации очистка приостанавливается; запись с работающим ACME-клиентом пропускается.
-Если поколение ещё используется ручным TLS-хостом, нужна активация конфигурации,
-которая больше на него не ссылается: таймер не применяет изменения конфигурации
-самостоятельно. При повторах в рамках одной активной конфигурации одинаковая
-ошибка не записывается в журнал повторно до её смены;
-завершение отложенной очистки отмечается сообщением
+Retries also work with `server.auto_reload = false`. They do not contact the
+CA, do not change certificates, passwords or workers, and do not start a
+reload. They use only the successfully activated configuration and its key
+snapshot. During preparation of a new configuration, cleanup is paused; a
+record with a running ACME client is skipped. If a generation is still used
+by a manual TLS host, a configuration that no longer refers to it must be
+activated: the timer does not apply configuration changes on its own. During
+retries under one active configuration, the same error is not logged again
+until it changes; completion of deferred cleanup is noted with
 `encrypted generation cleanup ... completed after retry`.
 
-`-t` проверяет файл пароля даже до первого выпуска, не обращается к CA и не
-мигрирует и не удаляет файлы. Добавление новой записи через reload сначала
-проверяет пароль, затем мигрирует старую пару либо выпускает и шифрует сертификат;
-рабочая конфигурация применяется после готовности всех пар.
-`server.auto_reload = false` отключает отслеживание файлов, но не плановое
-продление и публикацию зашифрованных ключей.
+`-t` checks the password file even before the first issuance, does not contact
+the CA, and does not migrate or delete files. Adding a new record through
+reload first checks the password, then migrates the old pair or issues and
+encrypts a certificate; the working configuration is applied after every pair
+is ready. `server.auto_reload = false` disables file watching, but not
+scheduled renewal and publication of encrypted keys.
 
-## Собственный формат HTTP
+## Native HTTP format
 
 ```toml
 [server]
@@ -475,27 +499,27 @@ match = "exact"
 websocket = true
 ```
 
-| Поле | Значение и поведение |
+| Field | Value and behaviour |
 | --- | --- |
-| `http.listen` | Обязательный IP/localhost/wildcard и порт; IPv6 в `[::1]:8080` |
-| `http.root` | Корень статических файлов; URI `/assets/a.css` ищет `ROOT/assets/a.css` |
-| `http.response` | Текст резервного ответа 200; несовместим с `http.root` и prefix-маршрутом `/` |
-| `http.index` | Имя индексного файла; по умолчанию `index.html` |
-| `http.http2` | HTTP/2 через TLS и ALPN; по умолчанию false |
-| `http.http3` | Дополнительный QUIC/UDP listener на том же адресе и порту; по умолчанию false |
-| `http.max_body_size` | Максимальный размер тела запроса в байтах; по умолчанию 1048576; 0 снимает ограничение |
-| `http.keepalive_timeout_ms` | Таймаут keep-alive и бездействия WebSocket; по умолчанию 75000 |
-| `routes.path` | Обязательный путь, начинающийся `/` |
-| `routes.match` | `prefix` по умолчанию или `exact`; exact имеет приоритет, затем самый длинный prefix |
-| `routes.status` | 200–599, только с `response`; по умолчанию 200 |
+| `http.listen` | Required IP/localhost/wildcard and port; IPv6 as `[::1]:8080` |
+| `http.root` | Static-file root; URI `/assets/a.css` looks up `ROOT/assets/a.css` |
+| `http.response` | Fallback 200 response text; incompatible with `http.root` and a prefix route `/` |
+| `http.index` | Index file name; default `index.html` |
+| `http.http2` | HTTP/2 over TLS and ALPN; default false |
+| `http.http3` | Extra QUIC/UDP listener on the same address and port; default false |
+| `http.max_body_size` | Maximum request body size in bytes; default 1048576; 0 removes the limit |
+| `http.keepalive_timeout_ms` | Keep-alive and idle WebSocket timeout; default 75000 |
+| `routes.path` | Required path, starting with `/` |
+| `routes.match` | `prefix` by default or `exact`; exact wins, then the longest prefix |
+| `routes.status` | 200–599, only with `response`; default 200 |
 
-Каждый маршрут имеет **ровно одно** действие: `response`, `root`, `proxy`,
-`websocket=true`, `fastcgi` или `wsgi`. Неизвестные поля и повторные маршруты
-одного вида — ошибки. Без `root`/`response` и резервного prefix `/` ответ — 404.
-Текущая нативная схема описывает один виртуальный сервер и один TCP-адрес;
-виртуальные хосты доступны через адаптеры.
+Each route has **exactly one** action: `response`, `root`, `proxy`,
+`websocket=true`, `fastcgi` or `wsgi`. Unknown fields and repeated routes of
+the same kind are errors. Without `root`/`response` and a fallback prefix `/`,
+the response is 404. The current native schema describes one virtual server
+and one TCP address; virtual hosts are available through the adapters.
 
-### TLS, HTTP/2 и HTTP/3
+### TLS, HTTP/2 and HTTP/3
 
 ```toml
 [http]
@@ -509,13 +533,14 @@ certificate = "certs/fullchain.pem"
 key = "certs/key.pem"
 ```
 
-Оба пути TLS обязательны вместе. HTTP/2 и HTTP/3 требуют TLS и сборку
-`mise run build`. HTTP/2 без TLS (h2c), WebSocket extended CONNECT, server push
-и передача request trailers обработчикам пока не реализованы. Нативный формат
-не добавляет Alt-Svc автоматически: HTTP/3-клиент должен знать адрес; nginx
-адаптер позволяет объявить `add_header Alt-Svc 'h3=":8443"' always`.
+Both TLS paths are required together. HTTP/2 and HTTP/3 require TLS and a
+`mise run build` binary. HTTP/2 without TLS (h2c), WebSocket extended CONNECT,
+server push, and passing request trailers to handlers are not implemented yet.
+The native format does not add Alt-Svc automatically: an HTTP/3 client must
+already know the address; the nginx adapter can declare
+`add_header Alt-Svc 'h3=":8443"' always`.
 
-### FastCGI и WSGI
+### FastCGI and WSGI
 
 ```toml
 [[http.routes]]
@@ -527,52 +552,55 @@ path = "/app/"
 wsgi = "127.0.0.1:9002"
 ```
 
-FastCGI v1, роль Responder: TCP, отдельное соединение на запрос, тело запроса
-буферизуется в пределах `max_body_size`, ответ передаётся потоком. Поддержаны
-PARAMS, STDIN, STDOUT, STDERR (дренируется, не становится ответом), END_REQUEST,
-CGI `Status`, Content-Type и Content-Length. Ошибка соединения/протокола даёт 502,
-таймаут — 504; после начала ответа соединение закрывается. Unix-сокеты,
-мультиплексирование и повторное использование FastCGI-соединений не реализованы.
+FastCGI v1, Responder role: TCP, a separate connection per request, the
+request body is buffered within `max_body_size`, and the response is
+streamed. PARAMS, STDIN, STDOUT, STDERR (drained, not turned into the
+response), END_REQUEST, CGI `Status`, Content-Type and Content-Length are
+supported. A connection or protocol error yields 502, a timeout 504; after the
+response has started the connection is closed. Unix sockets, multiplexing and
+reuse of FastCGI connections are not implemented.
 
-`SCRIPT_FILENAME` строится из `http.root` и нормализованного URI. Заголовок Proxy
-не превращается в HTTP_PROXY. Для WSGI SCRIPT_NAME пуст, PATH_INFO содержит
-полный путь запроса, включая `/app/`: префикс не отрезается.
+`SCRIPT_FILENAME` is built from `http.root` and the normalised URI. A Proxy
+header is not turned into HTTP_PROXY. For WSGI, SCRIPT_NAME is empty and
+PATH_INFO contains the full request path, including `/app/`: the prefix is not
+stripped.
 
-Python-шлюз работает отдельным процессом и использует стандартный
-`wsgiref.handlers.BaseCGIHandler` для PEP 3333. Запуск примера:
+The Python gateway runs as a separate process and uses the standard
+`wsgiref.handlers.BaseCGIHandler` for PEP 3333. To run the example:
 
 ```sh
 mise run wsgi -- --port 9002 --app-dir examples/wsgi --app app:application
 ```
 
-Процесс шлюза запускает оператор или менеджер процессов. Шлюз обслуживает до
-32 запросов одновременно, допускает до 16 MiB тела и 128 KiB параметров,
-поддерживает `start_response`, `write`, итераторы, `close`, обработку исключений.
-Он предназначен для доверенного локального FastCGI-соединения.
+The gateway process is started by the operator or a process manager. The
+gateway serves up to 32 requests at once, allows a body of up to 16 MiB and
+parameters of up to 128 KiB, and supports `start_response`, `write`,
+iterators, `close` and exception handling. It is intended for a trusted local
+FastCGI connection.
 
-## Журналы
+## Logging
 
 ```toml
 [logging]
-access = "logs/access.log" # также stdout, stderr, off
+access = "logs/access.log" # also stdout, stderr, off
 format = "json"            # combined, common, json
 error = "stderr"
 level = "warn"             # emerg, alert, crit, error/err, warn, notice, info, debug
 ```
 
-Каталоги журналов должны существовать. Файлы открываются с O_APPEND; сигнал
-USR1 переоткрывает журналы рабочих процессов после внешней ротации. Настройка
-`logging.access` заменяет access-журналы во всех импортированных locations.
-`logging.error` и `logging.level` задают общий журнал и его порог; отдельные
-server/location error-журналы адаптера имеют приоритет. `server.error_log`
-поддерживается как более ранний вариант общего пути, `[logging].error` сильнее.
+Log directories must already exist. Files are opened with O_APPEND; a USR1
+signal reopens worker logs after an external rotation. `logging.access`
+replaces access logs in every imported location. `logging.error` and
+`logging.level` set the shared log and its threshold; separate adapter
+server/location error logs take priority. `server.error_log` is supported as
+an earlier form of the shared path; `[logging].error` is stronger.
 
-JSON — стабильная схема zhttpd: `time`, `remote_addr`, `method`, `uri`, `protocol`,
-`status` (число), `bytes` (число), `duration` (секунды). Ошибки используют общий
-текстовый формат zhttpd. Подробности импорта журналов — в
-[совместимости](compatibility.md).
+JSON is a stable zhttpd schema: `time`, `remote_addr`, `method`, `uri`,
+`protocol`, `status` (number), `bytes` (number), `duration` (seconds). Errors
+use zhttpd's shared text format. Details of imported logs are in
+[compatibility](compatibility.md).
 
-## Автоматический Let's Encrypt
+## Automatic Let's Encrypt
 
 ```toml
 [server]
@@ -589,7 +617,7 @@ domain = "example.com"
 email = "admin@example.com"
 accept_terms = true
 storage = ".acme"
-# Сначала можно проверить выпуск через staging:
+# Issuance can first be checked through staging:
 # directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 # client = "lego"
 # http_port = 80
@@ -597,44 +625,47 @@ storage = ".acme"
 # check_interval_seconds = 43200
 ```
 
-Используется lego 5.6.0 из mise. Первый запуск без сертификата выпускает его
-до открытия HTTPS. Затем управляющий процесс проверяет обновление каждые
-12 часов; при изменении сертификата перезагружает рабочие процессы. При ошибке
-обновления текущая TLS-конфигурация продолжает работать, повторная попытка —
-не позднее чем через час. `operation_timeout_seconds` ограничивает задание ACME
-(по умолчанию 600 секунд). `-t` не
-выпускает сертификаты; если они уже есть, проверяет их загрузку. До первого
-выпуска проверка пропускает только загрузку управляемого сертификата; TLS-опции
-и ручные сертификаты других виртуальных хостов проверяются всегда.
+lego 5.6.0 from mise is used. A first start without a certificate issues one
+before HTTPS is opened. The master then checks for renewal every 12 hours and
+reloads the workers when the certificate changes. After a renewal error the
+current TLS configuration keeps working, and the next attempt is no later than
+an hour. `operation_timeout_seconds` limits an ACME job (default 600 seconds).
+`-t` does not issue certificates; if they already exist, it checks that they
+load. Before the first issuance, the check skips only loading the managed
+certificate; TLS options and manual certificates of other virtual hosts are
+always checked.
 
-HTTP-01 и DNS-01 работают во всех режимах: `self`, `nginx`, `apache`,
-`litespeed`, `caddy`. `domain = "example.com"` — сохранённая сокращённая запись
-для одного имени. Для нескольких имён задайте однострочный массив
-`domains = ["example.com", "www.example.com", "other.net"]`; одновременно
-`domain` и `domains` указывать нельзя. Все имена `[acme]` входят в **один SAN-сертификат**. Для отдельных
-сертификатов используйте `[[acme.certificates]]`, описанный ниже.
-Пустой список, повторы без учёта регистра и некорректные DNS-имена отклоняются.
-IDN задаются в ASCII/Punycode; завершающая точка не допускается.
+HTTP-01 and DNS-01 work in every mode: `self`, `nginx`, `apache`,
+`litespeed`, `caddy`. `domain = "example.com"` is the kept short form for one
+name. For several names, set a single-line array
+`domains = ["example.com", "www.example.com", "other.net"]`; `domain` and
+`domains` cannot be set together. Every name in `[acme]` goes into **one SAN
+certificate**. For separate certificates use `[[acme.certificates]]`,
+described below. An empty list, case-insensitive duplicates and invalid DNS
+names are rejected. IDN names are given in ASCII/Punycode; a trailing dot is
+not allowed.
 
-По умолчанию `challenge = "http-01"`. Каждое имя должно разрешаться на сервер,
-входящий TCP 80 должен быть доступен lego. Этот порт зарезервирован: zhttpd
-не может слушать его одновременно. `http_port` меняет локальный порт lego;
-при нестандартном порте оператор перенаправляет на него публичный TCP 80.
-Привилегии на привязку к портам настраивает оператор. HTTPS directory обязателен.
+The default is `challenge = "http-01"`. Each name must resolve to the server,
+and inbound TCP 80 must be reachable by lego. That port is reserved: zhttpd
+cannot listen on it at the same time. `http_port` changes lego's local port;
+with a non-standard port the operator forwards public TCP 80 to it. Binding
+privileges for ports are configured by the operator. An HTTPS directory is
+required.
 
-`[acme]` несовместим с ручными `[http.tls]` путями. Сертификат и ключ сохраняются
-в `STORAGE/certificates/NAME.crt` и `.key`; учётная запись — в том же storage.
-Для одного имени NAME равен домену (`*` заменяется на `_`), для нескольких —
-`san-` плюс SHA-256 отсортированных нормализованных имён, каждое с завершающим `\n`.
-Перестановка имён сохраняет кеш; изменение набора создаёт отдельный сертификат,
-чтобы при запуске не использовать старые SAN. Старые файлы автоматически не удаляются.
-Изменение набора имён, добавление и удаление сертификатов применяются через
-`SIGHUP` или `-s reload` без перезапуска master-процесса. Недостающие сертификаты
-выпускаются в фоне до переключения конфигурации; подробнее — ниже.
-Запускайте сервер через `mise exec -- …` или укажите полный путь `acme.client`.
-Реальный выпуск требует явного `accept_terms=true`.
+`[acme]` is incompatible with manual `[http.tls]` paths. The certificate and
+key are stored in `STORAGE/certificates/NAME.crt` and `.key`; the account is
+in the same storage. For one name, NAME equals the domain (`*` is replaced
+with `_`); for several names it is `san-` plus the SHA-256 of the sorted
+normalised names, each with a trailing `\n`. Reordering names keeps the cache;
+changing the set creates a separate certificate so a start does not reuse old
+SANs. Old files are not deleted automatically. Changing the name set and
+adding or removing certificates is applied with `SIGHUP` or `-s reload`
+without restarting the master. Missing certificates are issued in the
+background before the configuration is switched; details are below. Start the
+server with `mise exec -- …` or give the full path of `acme.client`. A real
+issuance requires an explicit `accept_terms=true`.
 
-### Wildcard и DNS-01
+### Wildcard certificates and DNS-01
 
 ```toml
 [acme]
@@ -649,48 +680,50 @@ storage = ".acme"
 # operation_timeout_seconds = 600
 ```
 
-Wildcard требует DNS-01. `*.example.com` покрывает `www.example.com`, но не
-`example.com` и не `a.b.example.com`; добавьте apex отдельным элементом, если он
-тоже нужен. DNS-01 не открывает и не резервирует HTTP-порт: `http_port` в этом
-режиме не используется. lego создаёт TXT-записи `_acme-challenge`, ожидает
-распространения DNS, затем удаляет записи. Поведение challenge описано в
-[документации Let's Encrypt](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge).
+A wildcard requires DNS-01. `*.example.com` covers `www.example.com`, but not
+`example.com` and not `a.b.example.com`; add the apex as a separate entry if
+it is also needed. DNS-01 does not open or reserve an HTTP port: `http_port`
+is unused in this mode. lego creates `_acme-challenge` TXT records, waits for
+DNS propagation, then deletes the records. Challenge behaviour is described in
+[the Let's Encrypt documentation](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge).
 
-`dns_provider` — код автоматического провайдера из установленного lego;
-интерактивный `manual` запрещён. Один провайдер обслуживает весь SAN-набор:
-его учётные данные должны разрешать изменение всех нужных DNS-зон.
-Список провайдеров и обязательные переменные:
+`dns_provider` is the automatic-provider code from the installed lego;
+interactive `manual` is forbidden. One provider serves the whole SAN set: its
+credentials must allow changes in every required DNS zone. The provider list
+and required variables:
 
 ```sh
 mise exec -- lego dnshelp
 mise exec -- lego dnshelp --code cloudflare
 ```
 
-Секреты передаются в окружении процесса zhttpd, наследуемом lego, либо через
-`dns_env_file` конкретного сертификата. В TOML записывается только путь к файлу,
-а не сами секреты; в аргументах команды также передаётся только путь. Например, для Cloudflare задайте
-`CF_DNS_API_TOKEN_FILE=/absolute/private/cloudflare-token`; содержимое файла —
-токен с Zone:Read и DNS:Edit для нужных зон. Поддерживается и `CF_DNS_API_TOKEN`.
-См. [Cloudflare в lego](https://go-acme.github.io/lego/dns/cloudflare/) и
-[другие провайдеры](https://go-acme.github.io/lego/dns/).
+Secrets are passed in the zhttpd process environment inherited by lego, or
+through a certificate's `dns_env_file`. Only the file path is written in TOML,
+and only the path is passed in the command arguments. For Cloudflare, for
+example, set `CF_DNS_API_TOKEN_FILE=/absolute/private/cloudflare-token`; the
+file contents are a token with Zone:Read and DNS:Edit for the required zones.
+`CF_DNS_API_TOKEN` is also supported. See
+[Cloudflare in lego](https://go-acme.github.io/lego/dns/cloudflare/) and
+[other providers](https://go-acme.github.io/lego/dns/).
 
-`dns_resolvers` — необязательный однострочный массив адресов рекурсивных DNS
-(например, `host:port` или `[IPv6]:port`); по умолчанию lego использует системные.
-Таймаут распространения и интервалы опроса задаются переменными выбранного
-провайдера. `operation_timeout_seconds` должен учитывать все имена и ожидание DNS.
-Дополнительная настройка `dns_propagation_wait_seconds` по умолчанию равна 0:
-lego проверяет распространение. Положительное значение **заменяет проверки lego
-фиксированным ожиданием**; CA всё равно проверяет TXT. Используйте это только
-при намеренном отключении предварительных DNS-проверок, например в локальном
-тестовом стенде. Значение должно быть меньше `operation_timeout_seconds`.
-DNS-настройки при `http-01` отклоняются. `-t` проверяет синтаксис, но не обращается
-к API провайдера и не проверяет его учётные данные; ошибки провайдера видны при выпуске.
+`dns_resolvers` is an optional single-line array of recursive DNS addresses
+(for example `host:port` or `[IPv6]:port`); by default lego uses the system
+resolvers. Propagation timeout and polling intervals are set by the chosen
+provider's variables. `operation_timeout_seconds` must account for every name
+and the DNS wait. The extra `dns_propagation_wait_seconds` setting defaults to
+0: lego checks propagation. A positive value **replaces lego's checks with a
+fixed wait**; the CA still checks the TXT record. Use this only when you
+intentionally disable the preliminary DNS checks, for example on a local test
+stand. The value must be less than `operation_timeout_seconds`. DNS settings
+are rejected with `http-01`. `-t` checks syntax but does not contact the
+provider API or check its credentials; provider errors show up at issuance.
 
-### Отдельные сертификаты и SNI
+### Separate certificates and SNI
 
-`[[acme.certificates]]` работает в `self`, nginx, Apache, OpenLiteSpeed и Caddy.
-Каждая запись описывает независимый сертификат: свой SAN-набор, DNS-провайдер,
-учётные данные, ACME directory, storage и расписание продления. Например:
+`[[acme.certificates]]` works in `self`, nginx, Apache, OpenLiteSpeed and
+Caddy. Each record describes an independent certificate: its own SAN set, DNS
+provider, credentials, ACME directory, storage and renewal schedule. For
+example:
 
 ```toml
 [server]
@@ -718,48 +751,49 @@ dns_env_file = "secrets/route53.env"
 storage = ".acme"
 ```
 
-У каждой записи обязательны уникальный `name` (буквы ASCII, цифры, `_`, `-`),
-`domain` или `domains`, контактный email и `accept_terms=true`. Остальные поля
-имеют те же значения по умолчанию, что и в `[acme]`. Настройки между записями
-не наследуются. Старый `[acme]` поддерживается; его настройки нельзя смешивать
-с `[[acme.certificates]]`. Модуль по-прежнему отключается через `modules.acme=false`.
+Each record requires a unique `name` (ASCII letters, digits, `_`, `-`),
+`domain` or `domains`, a contact email and `accept_terms=true`. The remaining
+fields have the same defaults as `[acme]`. Settings are not inherited between
+records. The older `[acme]` table is still supported; its settings cannot be
+mixed with `[[acme.certificates]]`. The module is still disabled with
+`modules.acme=false`.
 
-SNI выбирает сертификат среди назначенных виртуальному хосту: точное SAN-имя
-имеет приоритет перед wildcard независимо от порядка записей. Поэтому можно
-добавить отдельный сертификат для `api.example.com`, оставив `*.example.com`
-для остальных поддоменов. Одинаковое SAN-имя в двух сертификатах запрещено;
-`*.example.com` и `api.example.com` считаются разными именами и допускаются.
-Правило одного уровня wildcard сохраняется.
+SNI selects a certificate among those assigned to the virtual host: an exact
+SAN name takes priority over a wildcard regardless of record order. You can
+therefore add a separate certificate for `api.example.com` and leave
+`*.example.com` for the remaining subdomains. The same SAN name in two
+certificates is forbidden; `*.example.com` and `api.example.com` are different
+names and are allowed. The one-label wildcard rule still applies.
 
-Имена одного виртуального хоста могут обслуживаться разными сертификатами:
-например, nginx `server_name example.com *.example.com other.net;`.
-HTTP-маршруты остаются общими, сертификат выбирается во время TLS handshake.
-Отдельные виртуальные хосты на одном сокете также поддерживаются. Все aliases
-управляемого хоста должны покрываться объединением его сертификатов.
-Ручные сертификаты посторонних виртуальных хостов сохраняются.
-В `self` все записи назначаются общему HTTPS listener.
-Без SNI или при неизвестном имени используется первый назначенный сертификат
-виртуального хоста по умолчанию; изменение порядка может изменить этот fallback.
-Выбор SNI применяется к TLS для HTTP/1.1, HTTP/2 и HTTP/3.
+Names of one virtual host can be served by different certificates: for
+example, nginx `server_name example.com *.example.com other.net;`. HTTP routes
+stay shared; the certificate is chosen during the TLS handshake. Separate
+virtual hosts on one socket are also supported. Every alias of a managed host
+must be covered by the union of its certificates. Manual certificates of
+unrelated virtual hosts are kept. In `self`, every record is assigned to the
+shared HTTPS listener. Without SNI, or for an unknown name, the first
+certificate assigned to the virtual host is used as the default; changing the
+order can change this fallback. SNI selection applies to TLS for HTTP/1.1,
+HTTP/2 and HTTP/3.
 
-`dns_env_file` — необязательный путь к dotenv-файлу, относительно корня
-конфигурации, как `storage`. Он поддерживается и в старом `[acme]` при DNS-01.
-Файл должен быть доступным, непустым и не больше 1 MiB. `-t` проверяет доступность
-файла без обращения к DNS API; lego разбирает его при запуске задания.
-Отсутствующий файл — ошибка, подмена общим окружением не выполняется.
-В lego 5.6.0 значения dotenv переопределяют одноимённые переменные окружения
-только в дочернем процессе; остальные переменные наследуются. Это позволяет
-использовать как разные провайдеры, так и разные аккаунты одного провайдера.
-Каждое задание читает свой файл заново. Формат описан в
-[документации lego](https://go-acme.github.io/lego/dns/#dotenv-file).
+`dns_env_file` is an optional path to a dotenv file, relative to the
+configuration root, like `storage`. It is also supported on the older `[acme]`
+with DNS-01. The file must be reachable, non-empty and no larger than 1 MiB.
+`-t` checks that the file is reachable without contacting the DNS API; lego
+parses it when the job starts. A missing file is an error; there is no
+fallback to the shared environment. In lego 5.6.0, dotenv values override
+same-named environment variables only in the child process; the remaining
+variables are inherited. That allows both different providers and different
+accounts of one provider. Each job rereads its own file. The format is
+described in [the lego documentation](https://go-acme.github.io/lego/dns/#dotenv-file).
 
-Пример `cloudflare.env`:
+Example `cloudflare.env`:
 
 ```dotenv
 CF_DNS_API_TOKEN=YOUR_CLOUDFLARE_TOKEN
 ```
 
-Пример `route53.env`:
+Example `route53.env`:
 
 ```dotenv
 AWS_ACCESS_KEY_ID=YOUR_ACCESS_KEY_ID
@@ -767,83 +801,88 @@ AWS_SECRET_ACCESS_KEY=YOUR_SECRET_ACCESS_KEY
 AWS_REGION=us-east-1
 ```
 
-Права и альтернативные способы авторизации описаны у
-[Cloudflare](https://go-acme.github.io/lego/dns/cloudflare/) и
+Permissions and alternative authorization methods are described for
+[Cloudflare](https://go-acme.github.io/lego/dns/cloudflare/) and
 [Route 53](https://go-acme.github.io/lego/dns/route53/).
-Храните реальные env-файлы вне git, с доступом только пользователю сервера.
-Для каждого SAN-набора нужен доступ ко всем его DNS-зонам через выбранный провайдер.
-Можно сочетать HTTP-01 и DNS-01 в разных записях; DNS-поля разрешены только у DNS-01.
+Keep real env files out of git, with access only for the server user. Each SAN
+set needs access to all of its DNS zones through the chosen provider. HTTP-01
+and DNS-01 can be mixed across records; DNS fields are allowed only on
+DNS-01.
 
-При первом запуске недостающие сертификаты выпускаются последовательно до
-открытия HTTPS. Ошибка первоначального выпуска прерывает запуск.
-Затем каждый сертификат имеет собственный срок проверки, повторной попытки
-и `operation_timeout_seconds`. Одновременно запускается одно задание lego:
-это позволяет использовать общий HTTP-01 порт и storage без конфликтов.
-После завершения или таймаута неудачного задания очередь продолжает работу;
-действующие TLS-сертификаты сохраняются, другие сертификаты продлеваются.
-Обновление сертификата перезагружает рабочие процессы, сохраняя сроки остальных
-заданий. Перестановка записей при SIGHUP не меняет принадлежность выполняющегося
-задания. Добавление SAN и новых сертификатов поддерживается через reload,
-включая первоначальный выпуск отсутствующих файлов.
+On first start, missing certificates are issued sequentially before HTTPS is
+opened. A failure of the initial issuance aborts the start. After that, each
+certificate has its own check schedule, retry and `operation_timeout_seconds`.
+Only one lego job runs at a time: that lets a shared HTTP-01 port and storage
+be used without conflicts. After a failed job finishes or times out, the queue
+continues; working TLS certificates are kept and other certificates are
+renewed. Updating a certificate reloads the workers while keeping the
+schedules of the other jobs. Reordering records on SIGHUP does not change
+which running job a record belongs to. Adding SANs and new certificates is
+supported through reload, including initial issuance of missing files.
 
-`name` используется в диагностике, а пути сертификатов по-прежнему определяются
-SAN-набором и `storage`; переименование записи не вызывает перевыпуск.
-Полные конфиги пяти режимов: [examples/acme/sni](../examples/acme/sni/README.md).
+`name` is used in diagnostics, and certificate paths are still determined by
+the SAN set and `storage`; renaming a record does not cause reissuance.
+Complete configs for all five modes:
+[examples/acme/sni](../examples/acme/sni/README.md).
 
-### Добавление и удаление через reload
+### Adding and removing certificates with reload
 
-Это работает одинаково в режимах `self`, `nginx`, `apache`, `litespeed`, `caddy`,
-для одиночного `[acme]` и списка `[[acme.certificates]]`, HTTP-01 и DNS-01.
+This works the same in `self`, `nginx`, `apache`, `litespeed` and `caddy`, for
+a single `[acme]` table and a `[[acme.certificates]]` list, and for HTTP-01
+and DNS-01.
 
-При включённом `server.auto_reload` сохранение этих файлов автоматически
-запускает описанный ниже процесс; вручную отправлять сигнал не нужно.
+With `server.auto_reload` on, saving these files automatically starts the
+process below; there is no need to send a signal by hand.
 
-1. Обновите записи сертификатов в `config.toml`. В режиме совместимости также
-   измените имена/виртуальные хосты в нативном конфиге сервера. Каждый HTTPS-хост
-   должен оставаться покрыт сертификатом либо иметь ручные пути TLS.
-2. Если автоматическое наблюдение отключено, проверьте конфигурацию и отправьте reload:
+1. Update the certificate records in `config.toml`. In a compatibility mode,
+   also change the names/virtual hosts in the server's native config. Every
+   HTTPS host must remain covered by a certificate or have manual TLS paths.
+2. If automatic watching is off, check the configuration and send reload:
 
    ```sh
    mise exec -- zig-out/bin/zhttpd -c /path/to/config.toml -t
    mise exec -- zig-out/bin/zhttpd -c /path/to/config.toml -s reload
    ```
 
-   Требуется настроенный `[server] pid`; альтернативно — `kill -HUP <master-pid>`.
-   Проверка `-t` не выпускает сертификаты и допускает отсутствие новых managed-файлов.
-3. Следите за журналом master: `issuing reload ACME certificate` означает выпуск,
-   `reload complete` — включение новой конфигурации. Команда `-s reload` только
-   отправляет сигнал, её успешный выход не означает завершение выпуска.
+   A configured `[server] pid` is required; alternatively,
+   `kill -HUP <master-pid>`. The `-t` check does not issue certificates and
+   allows new managed files to be missing.
+3. Watch the master log: `issuing reload ACME certificate` means issuance,
+   `reload complete` means the new configuration is in service. The
+   `-s reload` command only sends the signal; a successful exit does not mean
+   issuance has finished.
 
-Master сохраняет текущую конфигурацию и обслуживает запросы, пока lego
-последовательно выпускает недостающие сертификаты с DNS-провайдером и env-файлом
-каждой записи. Новые workers запускаются после готовности **всех** сертификатов
-и проверки TLS/слушающих сокетов; прежние workers завершаются плавно.
-Новые соединения используют обновлённые SNI и маршруты. Уже открытые соединения
-могут завершить работу с прежним сертификатом.
+The master keeps the current configuration and serves requests while lego
+issues the missing certificates sequentially, with each record's DNS provider
+and env file. New workers start after **every** certificate is ready and
+TLS/listening sockets have been checked; previous workers finish gracefully.
+New connections use the updated SNI and routes. Already open connections may
+finish with the previous certificate.
 
-При ошибке конфигурации, выпуска или `operation_timeout_seconds` действующая
-конфигурация сохраняется целиком, включая записи, предложенные к удалению.
-Исправьте причину и повторите reload. Автоматическое продление действующих
-сертификатов продолжается; оно не применяет отклонённые изменения с диска.
-Повторный reload заменяет ожидающую конфигурацию. Уже запущенное устаревшее
-задание может завершить выпуск и очистку DNS, но не включит свою конфигурацию.
-Следующий выпуск ждёт освобождения единственного слота ACME.
+On a configuration error, an issuance error, or `operation_timeout_seconds`,
+the working configuration is kept in full, including records proposed for
+removal. Fix the cause and repeat the reload. Automatic renewal of working
+certificates continues; it does not apply rejected changes from disk. A later
+reload replaces the pending configuration. An already started stale job may
+finish issuance and DNS cleanup, but will not enable its configuration. The
+next issuance waits for the single ACME slot to become free.
 
-Удаление записи убирает её из SNI и очереди продления после успешного reload.
-Файлы, аккаунты ACME и выпущенные сертификаты не удаляются и не отзываются;
-повторное добавление может использовать кеш. Изменение SAN создаёт новый ключ
-кеша, поэтому может потребовать выпуска, в том числе при удалении части имён.
-HTTP-01 порт должен быть свободен и в новой, и в ещё действующей конфигурации:
-reload не может занять порт, который прежние workers продолжают обслуживать.
+Removing a record takes it out of SNI and the renewal queue after a successful
+reload. Files, ACME accounts and issued certificates are not deleted or
+revoked; adding the record again may use the cache. Changing SANs creates a
+new cache key, so issuance may be required, including when some names are
+removed. The HTTP-01 port must be free in both the new and the still-working
+configuration: reload cannot take a port that previous workers are still
+serving.
 
-### ACME с конфигурацией другого сервера
+### ACME with another server's configuration
 
-Один и тот же раздел `[acme]` работает со всеми адаптерами:
+The same `[acme]` section works with every adapter:
 
 ```toml
 [server]
-compatibility = "nginx" # apache, litespeed или caddy
-config = "nginx.conf"  # путь к исходному конфигу выбранного формата
+compatibility = "nginx" # apache, litespeed or caddy
+config = "nginx.conf"  # path to the native config of the selected format
 
 [acme]
 domain = "example.com"
@@ -852,63 +891,67 @@ accept_terms = true
 storage = ".acme"
 ```
 
-В исходном конфиге укажите **HTTPS** и имена из `acme.domains` (или `acme.domain`):
+In the native config, set **HTTPS** and the names from `acme.domains` (or
+`acme.domain`):
 
-| Режим | Выбор виртуального хоста |
+| Mode | Virtual-host selection |
 | --- | --- |
-| nginx | `listen 443 ssl;` и `server_name example.com;` |
+| nginx | `listen 443 ssl;` and `server_name example.com;` |
 | Apache | `Listen 443`, `<VirtualHost *:443>`, `SSLEngine on`, `ServerName example.com` |
-| OpenLiteSpeed | `listener` с `secure 1` и `map site example.com` |
-| Caddy | site `https://example.com` (или `example.com`) |
+| OpenLiteSpeed | a `listener` with `secure 1` and `map site example.com` |
+| Caddy | site `https://example.com` (or `example.com`) |
 
-Пути ручных сертификатов можно не задавать. После импорта ACME назначает
-свои certificate/key совпавшим HTTPS-хостам; если там уже указаны
-ручные пути, `[acme]` имеет приоритет. Конфиги на диске не переписываются.
-Другие хосты сохраняют свои TLS-настройки и сертификаты, включая хосты на том
-же сокете. Совпадение не зависит от регистра. Точный хост также может быть
-покрыт wildcard-сертификатом. Wildcard-хост `*.example.com` требует такого же
-wildcard в SAN. Для nginx используйте `server_name example.com *.example.com;`,
-для Apache — `ServerName example.com` и `ServerAlias *.example.com`, для
-OpenLiteSpeed — `map site example.com,*.example.com`, для Caddy —
+Manual certificate paths can be omitted. After import, ACME assigns its
+certificate/key to matching HTTPS hosts; if those hosts already have manual
+paths, `[acme]` takes priority. Configs on disk are not rewritten. Other hosts
+keep their TLS settings and certificates, including hosts on the same socket.
+Matching is case-insensitive. An exact host can also be covered by a wildcard
+certificate. A wildcard host `*.example.com` requires the same wildcard in the
+SAN. For nginx use `server_name example.com *.example.com;`, for Apache
+`ServerName example.com` and `ServerAlias *.example.com`, for OpenLiteSpeed
+`map site example.com,*.example.com`, and for Caddy
 `https://example.com, https://*.example.com { … }`.
 
-Все имена выбранного виртуального хоста должны покрываться SAN назначенных сертификатов: частично
-покрытые aliases вызывают ошибку. Regex, завершающий wildcard (`www.*`) и
-сокращение nginx `.example.com` не используются для назначения ACME-сертификата;
-укажите точные имена и `*.example.com` явно. Имена из исходных конфигов
-автоматически в SAN не добавляются. В `self` весь набор назначается общему
-HTTPS listener. `[acme]` задаёт один сертификат для нескольких виртуальных
-хостов; `[[acme.certificates]]` задаёт отдельные сертификаты с выбором через SNI.
+Every name of the selected virtual host must be covered by the SANs of the
+assigned certificates: partially covered aliases are an error. Regex, a
+trailing wildcard (`www.*`) and the nginx shorthand `.example.com` are not
+used to assign an ACME certificate; give exact names and `*.example.com`
+explicitly. Names from native configs are not added to the SAN automatically.
+In `self`, the whole set is assigned to the shared HTTPS listener. `[acme]`
+sets one certificate for several virtual hosts; `[[acme.certificates]]` sets
+separate certificates selected through SNI.
 
-Отсутствие совпадающего HTTPS-хоста, `ssl_reject_handshake on` у выбранного
-хоста или конфликт с портом HTTP-01 — ошибки конфигурации. Plain HTTP listeners
-не превращаются в HTTPS автоматически. В Caddy `[acme]` действует и на
-импортированные Caddyfile-файлы. Без `[acme]` HTTPS по-прежнему требует ручных
-сертификатов. Прямой запуск `-c nginx.conf` не включает ACME: для автоматического
-выпуска используйте TOML-обёртку.
+A missing matching HTTPS host, `ssl_reject_handshake on` on the selected host,
+or a conflict with the HTTP-01 port is a configuration error. Plain HTTP
+listeners are not turned into HTTPS automatically. In Caddy, `[acme]` also
+applies to imported Caddyfile files. Without `[acme]`, HTTPS still requires
+manual certificates. A direct `-c nginx.conf` start does not enable ACME: use
+the TOML wrapper for automatic issuance.
 
-Полные примеры: [examples/acme](../examples/acme/README.md).
+Complete examples: [examples/acme](../examples/acme/README.md).
 
-## Синтаксис
+## Syntax
 
-Поддерживается строгая прикладная часть TOML: перечисленные таблицы,
-`[[http.routes]]`, `[[acme.certificates]]`, `[[tls.certificates]]`, однострочные строки в одинарных/двойных кавычках, escape и
-Unicode в basic strings, boolean, неотрицательные десятичные целые с `_`,
-однострочные массивы строк для `domains` и `dns_resolvers` в настройках ACME, комментарии.
-Не поддерживаются произвольные/многострочные массивы, inline tables, даты,
-float, многострочные строки и quoted keys. Неизвестные/повторные таблицы и
-ключи отклоняются. Размер TOML ограничен 1 MiB.
+A strict application subset of TOML is supported: the listed tables,
+`[[http.routes]]`, `[[acme.certificates]]`, `[[tls.certificates]]`,
+single-line strings in single or double quotes, escapes and Unicode in basic
+strings, booleans, non-negative decimal integers with `_`, single-line string
+arrays for `domains` and `dns_resolvers` in ACME settings, and comments.
+Arbitrary or multiline arrays, inline tables, dates, floats, multiline
+strings and quoted keys are not supported. Unknown or repeated tables and
+keys are rejected. The TOML size is limited to 1 MiB.
 
-## Балансировка по нагрузке
+## Load-aware balancing
 
-Опциональная таблица `[load_balancer]` включает независимый модуль с обменом
-метриками workers через общий каталог, выбором менее загруженного инстанса
-и одношаговыми HTTP 307 редиректами. Доступна во всех TOML-режимах совместимости.
-Полная схема, пример двух узлов и ограничения: [балансировка по нагрузке](load-balancing.md).
+The optional `[load_balancer]` table enables the independent module that
+exchanges worker metrics through a shared directory, selects a less loaded
+instance, and issues one-hop HTTP 307 redirects. It is available in every
+TOML compatibility mode. The full schema, a two-node example and the limits
+are in [load-aware balancing](load-balancing.md).
 
-Для синхронизации через Raft задайте `publish_backend` (локальный inbox) отдельно
-от `backend` (committed view). [Raft-модуль](raft.md) реплицирует метрики, документы
-конфигурации и состав кластера.
+To synchronize through Raft, set `publish_backend` (the local inbox)
+separately from `backend` (the committed view). The [Raft module](raft.md)
+replicates metrics, configuration documents and cluster membership.
 
 ## Native HTTP application policies
 

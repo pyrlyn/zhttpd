@@ -1,11 +1,32 @@
 # Tests
 
+[Documentation index](../README.md#documentation)
 
 ```bash
 mise run test                 # all independent module + fixture unit tests
 mise run test:e2e             # complete wire suite, builds required dependencies
 mise run examples             # shared WebSocket examples in Zig, C and C++
 ```
+
+`mise run test` is `zig build test`. After a TLS and HTTP/2+HTTP/3 build, that
+also runs the zquic unit tests and the HTTP/2 codec test. Other `zig build`
+steps, once dependencies are prepared:
+
+```bash
+zig build test-http           # HTTP independently of nginx
+zig build test-nginx          # nginx configuration adapter
+zig build test-quic           # zquic transport unit tests (needs -Dtls=true -Dhttp=true …)
+zig build test-h2-codec       # HTTP/2 request bridge buffers
+zig build test-protocols      # HTTP/1.1, HTTP/2 and HTTP/3 wire tests
+zig build test-features       # native application API and server policies
+zig build test-load-balancer
+zig build test-load-balancer-e2e
+zig build test-raft           # Raft state machine and exports (needs Go)
+zig build test-raft-e2e
+```
+
+`mise run test:raft` runs the Go race tests and `test-raft-e2e`. Selecting an
+E2E subset and ACME/watcher details are in [Development](development.md).
 
 The E2E suite starts actual binaries and tests HTTP/1.1 fallback, h2 and aioquic
 HTTP/3 clients, multiplexing, cancellation, malformed requests, static/HEAD,

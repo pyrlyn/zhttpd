@@ -44,7 +44,7 @@ mise exec -- zig build -Doptimize=ReleaseFast -Dtls=true -Dhttp=true \
 The prefixes must contain headers in `include/` and static libraries in `lib/`.
 `mise run deps:nginx` builds the optional reference nginx. `mise run deps:certs`
 generates self-signed local certificates in the ignored `bench/certs/` directory.
-See [HTTP/2 and HTTP/3](../README.md#http2-and-http3) for listener configuration,
+See [HTTP/2 and HTTP/3](http2-http3.md) for listener configuration,
 ALPN, UDP reachability, and current protocol limitations.
 
 For the optional AWS-LC backend (C compiler, CMake, Ninja and git required):
@@ -67,14 +67,14 @@ the [HTTPS/TLS report](../bench/TLS-OPTIMIZATION.md).
 | --- | --- |
 | `-h`, `-?` | Show usage |
 | `-v` | Show zhttpd version |
-| `-V` | Show version, Zig version, event backend and TLS build status |
+| `-V` | Show version, Zig version, event backend, TLS backend and HTTP/2+HTTP/3 build status |
 | `-c FILE` | Read a configuration file; default `config.toml`; direct `.conf` files retain nginx parsing |
 | `-p DIRECTORY` | Set the prefix for relative runtime paths |
 | `-t` | Validate configuration, including certificates in a TLS build, then exit |
 | `-T` | Validate and dump the parsed configuration, then exit |
 | `-q` | Suppress validation success messages and ignored-directive warnings |
-| `--strict` | Reject unknown and ignored nginx directives |
-| `--compatibility FORMAT` | Select a direct nginx, Apache, LiteSpeed or Caddy file |
+| `--strict` | Reject unknown and ignored nginx directives (Apache, OpenLiteSpeed and Caddy already reject unsupported directives) |
+| `--compatibility FORMAT` | Select a direct nginx, Apache, LiteSpeed or Caddy file; `self` requires a `.toml` file |
 | `--directives` | Print the supported/ignored directive table as Markdown |
 | `-s SIGNAL` | Signal the master process using the configured PID file |
 | `-g DIRECTIVES` | Apply global overrides for workers and PID; daemon/master-process flags are accepted but do not change process mode |

@@ -1,15 +1,15 @@
-# ACME во всех режимах
+# ACME in every compatibility mode
 
-Выберите `self.toml`, `nginx.toml`, `apache.toml`, `litespeed.toml` или
-`caddy.toml`. Замените `example.com` и email в выбранном TOML и соответствующем
-исходном конфиге своим доменом/контактом. Для OpenLiteSpeed домен указан в
-`httpd_config.conf` в строке map.
+Pick `self.toml`, `nginx.toml`, `apache.toml`, `litespeed.toml` or
+`caddy.toml`. Replace `example.com` and the email in the chosen TOML and the
+matching native config with your domain and contact. For OpenLiteSpeed the
+domain is set in the map line of `httpd_config.conf`.
 
-Примеры используют Let's Encrypt **staging** и `accept_terms=false`, чтобы
-запуск без настройки не выпускал сертификаты. После настройки явно задайте
-`accept_terms=true`; для доверенного публичного сертификата удалите staging
-`directory`. Домен должен разрешаться на этот сервер; TCP 80 нужен для HTTP-01,
-TCP 443 — для HTTPS. Порт 80 зарезервирован для lego.
+The examples use Let's Encrypt **staging** and `accept_terms=false`, so a
+launch without setup does not issue certificates. After configuration, set
+`accept_terms=true` explicitly; for a trusted public certificate, remove the
+staging `directory`. The domain must resolve to this server; TCP 80 is needed
+for HTTP-01 and TCP 443 for HTTPS. Port 80 is reserved for lego.
 
 ```sh
 mise run build
@@ -17,37 +17,37 @@ mise exec -- zig-out/bin/zhttpd -t -c examples/acme/nginx.toml
 mise exec -- zig-out/bin/zhttpd -c examples/acme/nginx.toml
 ```
 
-Все примеры слушают один порт: запускайте один за раз. Сертификаты каждого
-примера сохраняются в отдельном `.acme-MODE`. Соседние виртуальные хосты могут
-использовать собственные ручные сертификаты; ACME управляет совпавшими хостами.
+All examples listen on the same port: run one at a time. Certificates for each
+example are stored in a separate `.acme-MODE` directory. Neighbouring virtual
+hosts may use their own manual certificates; ACME manages the matching hosts.
 
-## Несколько доменов и wildcard через DNS-01
+## Several domains and wildcards via DNS-01
 
-В `dns01/` находятся отдельные `self.toml`, `nginx.toml`, `apache.toml`,
-`litespeed.toml`, `caddy.toml` с массивом `domains` и соответствующими нативными
-конфигами. Каждый выпускает один сертификат для `example.com`, `*.example.com`
-и `other.net`. Замените все имена, email и `dns_provider` своими значениями,
-задайте `accept_terms=true`. Staging оставлен включённым.
+`dns01/` has separate `self.toml`, `nginx.toml`, `apache.toml`,
+`litespeed.toml` and `caddy.toml` files with a `domains` array and matching
+native configs. Each issues one certificate for `example.com`, `*.example.com`
+and `other.net`. Replace every name, email and `dns_provider` with your
+values, and set `accept_terms=true`. Staging is left enabled.
 
-Для Cloudflare передайте через окружение `CF_DNS_API_TOKEN_FILE` — абсолютный
-путь к файлу токена с DNS:Edit и Zone:Read для обеих зон. Имена переменных
-других провайдеров показывает `mise exec -- lego dnshelp --code PROVIDER`.
-Секреты не записывайте в TOML репозитория.
+For Cloudflare, pass `CF_DNS_API_TOKEN_FILE` in the environment — an absolute
+path to a token file with DNS:Edit and Zone:Read for both zones. Variable
+names for other providers are shown by
+`mise exec -- lego dnshelp --code PROVIDER`.
+Do not write secrets into the repository TOML.
 
 ```sh
 mise exec -- zig-out/bin/zhttpd -t -c examples/acme/dns01/nginx.toml
 mise exec -- zig-out/bin/zhttpd -c examples/acme/dns01/nginx.toml
 ```
 
-DNS-01 не требует входящего TCP 80. Wildcard покрывает один уровень:
-`www.example.com`, но не apex и не `a.b.example.com`. Apex включён в примеры
-отдельно. Поля и правила выбора виртуальных хостов описаны в
-[документации](../../docs/configuration.md#wildcard-и-dns-01).
+DNS-01 does not need inbound TCP 80. A wildcard covers one label:
+`www.example.com`, but not the apex and not `a.b.example.com`. The apex is
+included in the examples separately. Fields and virtual-host selection rules
+are in [the configuration guide](../../docs/configuration.md#wildcard-certificates-and-dns-01).
 
+## Separate certificates with different DNS providers
 
-## Отдельные сертификаты с разными DNS-провайдерами
-
-В [sni/](sni/README.md) — пять полных примеров `[[acme.certificates]]`:
-Cloudflare для первого SAN-набора, Route 53 для второго, отдельные env-файлы,
-общий listener и выбор сертификата через SNI. Старые примеры выше продолжают
-использовать один SAN-сертификат.
+[sni/](sni/README.md) has five complete `[[acme.certificates]]` examples:
+Cloudflare for the first SAN set, Route 53 for the second, separate env files,
+a shared listener and certificate selection through SNI. The older examples
+above still use a single SAN certificate.
