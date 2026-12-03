@@ -50,9 +50,8 @@ ALPN, UDP reachability, and current protocol limitations.
 For the optional AWS-LC backend (C compiler, CMake, Ninja and git required):
 
 ```bash
-bash scripts/build-aws-lc.sh
-zig build -Doptimize=ReleaseFast -Dtls=true -Dtls-backend=aws_lc \
-  -Dopenssl="$PWD/deps/aws-lc-install"
+mise run deps:aws-lc
+mise run build:aws-lc
 ```
 
 The script pins AWS-LC 5.14.0 and applies a versioned Linux Apple CPU-detection

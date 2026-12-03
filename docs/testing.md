@@ -5,22 +5,25 @@
 ```bash
 mise run test                 # all independent module + fixture unit tests
 mise run test:e2e             # complete wire suite, builds required dependencies
+mise run test:protocols       # HTTP/1.1, HTTP/2 and HTTP/3 wire tests
+mise run test:quic            # zquic unit tests and HTTP/2 codec tests
+mise run test:lb              # load-balancer unit and wire tests
+mise run test:error-pages     # branded error-page checks (needs zig-out/bin/zhttpd)
 mise run examples             # shared WebSocket examples in Zig, C and C++
+mise run smoke                # scripts/smoke.sh (NGINX=none mise run smoke to skip nginx)
+mise run bench -- --quick     # short comparison; omit --quick for the full plan
 ```
 
 `mise run test` is `zig build test`. After a TLS and HTTP/2+HTTP/3 build, that
-also runs the zquic unit tests and the HTTP/2 codec test. Other `zig build`
-steps, once dependencies are prepared:
+also runs the zquic unit tests and the HTTP/2 codec test. `mise run test:quic`
+and `mise run test:protocols` pass the TLS and HTTP dependency prefixes.
+`mise run test:lb` is `zig build test-load-balancer test-load-balancer-e2e`.
+Other `zig build` steps, once dependencies are prepared:
 
 ```bash
 zig build test-http           # HTTP independently of nginx
 zig build test-nginx          # nginx configuration adapter
-zig build test-quic           # zquic transport unit tests (needs -Dtls=true -Dhttp=true …)
-zig build test-h2-codec       # HTTP/2 request bridge buffers
-zig build test-protocols      # HTTP/1.1, HTTP/2 and HTTP/3 wire tests
 zig build test-features       # native application API and server policies
-zig build test-load-balancer
-zig build test-load-balancer-e2e
 zig build test-raft           # Raft state machine and exports (needs Go)
 zig build test-raft-e2e
 ```

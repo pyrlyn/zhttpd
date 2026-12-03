@@ -117,6 +117,9 @@ mise exec -- zig-out/bin/zhttpd -c config.toml
 
 `mise run build:minimal` builds HTTP/1.x without TLS libraries. `mise run deps`
 prepares all dependencies. Reference nginx is optional: `mise run deps:nginx`.
+Further test and bench entry points (`test`, `test:e2e`, `test:protocols`,
+`test:quic`, `test:lb`, `test:error-pages`, `smoke`, `bench`, `deps:aws-lc`)
+are listed in [Tests](docs/testing.md) and [Development](docs/development.md).
 
 ## Quick start
 
