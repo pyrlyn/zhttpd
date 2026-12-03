@@ -1,19 +1,35 @@
 # Dedicated Linux aarch64 bench VM for zhttpd vs nginx (epoll + reuseport).
-# Create/start ONLY this instance, from the zhttpd repository root:
-#   limactl create --name=zhttpd-bench --tty=false \
-#     --set ".mounts[0].location = \"$PWD\"" \
-#     bench/lima/zhttpd-bench.yaml
+# The supported shape matches the running instance: 8 vCPU, 8 GiB, 40 GiB disk,
+# Ubuntu 26.04 (vz). Create or start ONLY this instance, from the zhttpd
+# repository root:
+#   limactl create --name=zhttpd-bench --tty=false bench/lima/zhttpd-bench.yaml
 #   limactl start zhttpd-bench
-# Never use this file to start or edit default, infra-test, Colima, or tc-prod-*.
+# Never use this file to start or edit default, infra-test, Colima, tc-prod-*,
+# or any other Lima VM. Do not run benches while infra-test is under load:
+# the two VMs together can occupy every host core.
 minimumLimaVersion: "2.0.0"
 base:
-  - template:ubuntu-24.04
-cpus: 4
-memory: "4GiB"
-disk: "30GiB"
+  - template:ubuntu-26.04
+cpus: 8
+memory: "8GiB"
+disk: "40GiB"
 vmType: "vz"
-mounts:
-  # Placeholder: override with the host path of the zhttpd clone (--set above).
-  - location: "/override-with-zhttpd-clone-path"
-    writable: true
-# Leave ssh / user at Lima defaults. No custom cloud-init user-data (Lima does not accept one).
+# No host mounts: copy the repository into the guest (see README).
+# An earlier comment claimed there were no mounts while still mounting "~".
+mounts: []
+# Ubuntu 26.04 ships Europe/Kyiv only. Leaving this unset makes Lima copy the
+# host timezone (often still Europe/Kiev on macOS), which fails cloud-init.
+timezone: "Europe/Kyiv"
+# First-boot NIC rename can otherwise block systemd-networkd-wait-online for
+# 120s on Ubuntu 26.04 (LP: #2136392).
+param:
+  internal_netplanOptional: "true"
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux -o pipefail
+      # Safety net if something still asks for the old name.
+      if [ -e /usr/share/zoneinfo/Europe/Kyiv ] && [ ! -e /usr/share/zoneinfo/Europe/Kiev ]; then
+        ln -s Kyiv /usr/share/zoneinfo/Europe/Kiev
+      fi

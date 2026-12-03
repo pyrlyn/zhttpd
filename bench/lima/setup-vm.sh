@@ -9,13 +9,13 @@ if [ "$(uname)" != Linux ]; then
   exit 1
 fi
 if [ ! -d "$ROOT" ]; then
-  echo "project mount $ROOT is missing" >&2
+  echo "zhttpd tree $ROOT is missing; copy the repo into the guest and run this script from it (or set ROOT)" >&2
   exit 1
 fi
 NPROC=$(nproc)
 BUILD="${BUILD_DIR:-$HOME/zhttpd-build}"
-# Prefer a prefix on the guest disk: Lima virtiofs of the Mac project may be
-# readable but not writable (EPERM) even when mounted rw.
+# Prefer a prefix on the guest disk. This VM has no host mounts; if a tree is
+# still mounted via virtiofs, writes may return EPERM.
 LINUX="${LINUX:-$ROOT/tools/linux}"
 ZHTTPD_PREFIX="${ZHTTPD_PREFIX:-$ROOT/zig-out-linux}"
 CACHE="${CACHE:-$ROOT/tools/linux/cache}"

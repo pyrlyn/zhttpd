@@ -7,7 +7,9 @@
 #   SERVERS="zhttpd nginx" bench/run.sh
 #   DURATION=15 REPS=3 bench/run.sh
 #   SCENARIO_FILTER='^https-' SERVERS="zhttpd nginx" bench/run.sh
-#   WORKERS=1 SERVER_CPUS=0 LOAD_CPUS=1-3 bench/run.sh # Linux CPU isolation
+#   # Linux defaults to disjoint taskset pins (server = first half of CPUs).
+#   SERVER_CPUS=0 LOAD_CPUS=1-3 bench/run.sh   # override pins; WORKERS=1 optional
+#   SERVER_CPUS=all LOAD_CPUS=all bench/run.sh # disable pinning
 #   HTTP_VERSION=3 STREAMS=16 SERVERS="zhttpd nginx" bench/run.sh # oha needs http3
 #
 # Output: bench/results/<timestamp>/ with one oha JSON per run, runs.csv, load.log,
@@ -36,8 +38,26 @@ HTTP_VERSION="${HTTP_VERSION:-1.1}"
 STREAMS="${STREAMS:-16}"
 [[ "$HTTP_VERSION" =~ ^(1\.1|2|3)$ ]] || { echo "invalid HTTP_VERSION" >&2; exit 1; }
 [[ "$STREAMS" =~ ^[1-9][0-9]*$ ]] || { echo "invalid STREAMS" >&2; exit 1; }
-# Optional Linux CPU isolation: pin both servers identically and keep the load
+# Linux CPU isolation: pin both servers identically and keep the load
 # generator on separate CPUs so its own TLS work cannot hide server throughput.
+# Default on Linux (2+ CPUs): first half of vCPUs for the server, the rest for
+# the load generator. Override with SERVER_CPUS / LOAD_CPUS (taskset -c lists).
+# Set either to "all" to leave that side unpinned. macOS is left unpinned.
+if [ "$(uname)" = Linux ] && [ -z "${SERVER_CPUS+x}" ] && [ -z "${LOAD_CPUS+x}" ]; then
+  _nproc=$(nproc)
+  if [ "$_nproc" -ge 2 ]; then
+    _mid=$((_nproc / 2))
+    SERVER_CPUS="0-$((_mid - 1))"
+    if [ "$_mid" -eq $((_nproc - 1)) ]; then
+      LOAD_CPUS="$_mid"
+    else
+      LOAD_CPUS="${_mid}-$((_nproc - 1))"
+    fi
+  fi
+  unset _nproc _mid
+fi
+[ "${SERVER_CPUS:-}" = all ] && SERVER_CPUS=
+[ "${LOAD_CPUS:-}" = all ] && LOAD_CPUS=
 SERVER_RUN=(env); LOAD_RUN=(env)
 [ -z "${SERVER_CPUS:-}" ] || SERVER_RUN=(taskset -c "$SERVER_CPUS")
 [ -z "${LOAD_CPUS:-}" ] || LOAD_RUN=(taskset -c "$LOAD_CPUS")
