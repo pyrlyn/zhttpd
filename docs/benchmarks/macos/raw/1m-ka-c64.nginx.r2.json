@@ -1,0 +1,31 @@
+{
+ "connections": 64,
+ "keepalive": true,
+ "path": "/static/1m.bin",
+ "duration_s": 10,
+ "warmup_s": 3,
+ "gomaxprocs": 4,
+ "requests": 58511,
+ "non_2xx": 0,
+ "errors": 0,
+ "body_bytes": 61353230336,
+ "requests_per_s": 5851.1,
+ "mib_per_s": 5851.1,
+ "latency_ms": {
+  "p50": 10.568791,
+  "p90": 12.174458,
+  "p95": 13.037542,
+  "p99": 15.490417,
+  "p99.9": 18.831125
+ },
+ "latency_mean_ms": 10.920946892806482,
+ "latency_max_ms": 19.772833,
+ "scenario": "1m-ka-c64",
+ "server": "nginx",
+ "rep": 2,
+ "server_processes": 5,
+ "server_cpu_cores": 1.3330693021718794,
+ "peak_rss_kib": 46368,
+ "mean_rss_kib": 46368.0,
+ "rss_samples": 78
+}

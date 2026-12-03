@@ -1,8 +1,7 @@
 name: Benchmark charts
 
 # Regenerates the benchmark SVG charts with pyrlyn-charts (https://github.com/pyrlyn/benchcharts) from
-# the committed data and fails if they differ from the committed SVGs. PNGs are not compared: their
-# pixels depend on the renderer and the installed fonts.
+# the committed data and fails if they differ from the committed SVGs. Charts are SVG only.
 
 on:
   push:
@@ -10,11 +9,13 @@ on:
     paths:
       - "docs/benchmarks/**"
       - "bench/zhttpd_vs_nginx.py"
+      - "bench/macos/**"
       - ".github/workflows/benchmark-charts.yml"
   pull_request:
     paths:
       - "docs/benchmarks/**"
       - "bench/zhttpd_vs_nginx.py"
+      - "bench/macos/**"
       - ".github/workflows/benchmark-charts.yml"
   workflow_dispatch:
 
@@ -40,7 +41,11 @@ jobs:
           "$RUNNER_TEMP/charts-venv/bin/pip" install -r docs/benchmarks/charts/requirements.txt
       - name: Regenerate the SVG charts
         run: |
-          "$RUNNER_TEMP/charts-venv/bin/python" docs/benchmarks/charts/zhttpd_charts.py --no-png
+          "$RUNNER_TEMP/charts-venv/bin/python" docs/benchmarks/charts/zhttpd_charts.py
+          "$RUNNER_TEMP/charts-venv/bin/python" bench/macos/report_macos.py
+      - name: Test the macOS report and chart script
+        run: |
+          "$RUNNER_TEMP/charts-venv/bin/python" -m unittest discover -s bench/macos -p 'test_*.py' -v
       - name: Committed SVGs are up to date
         run: |
           git status --short
