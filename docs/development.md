@@ -49,7 +49,8 @@ appropriate OpenSSL prefix to test a TLS build.
 The optional AWS-LC 5.14.0 backend uses its optimized TLS/crypto implementation.
 The versioned Linux CPU-detection patch recognizes Apple Silicon via MIDR while
 retaining HWCAP instruction checks. Algorithms and assembly stay upstream. Build
-the pinned dependency with `bash scripts/build-aws-lc.sh`, then add
+the pinned dependency with `mise run deps:aws-lc` (or `bash scripts/build-aws-lc.sh`), then
+`mise run build:aws-lc` / `mise run test:aws-lc`, or add
 `-Dtls=true -Dtls-backend=aws_lc -Dopenssl="$PWD/deps/aws-lc-install"` to the
 build and test commands. OpenSSL remains the default; omit `-Dtls-backend` and
 use the OpenSSL prefix to switch back. AWS-LC's headers and static libraries must
@@ -122,9 +123,7 @@ The `core`, `tls` and `sni` groups retain their existing execution order.
 After preparing dependencies, run just the protocol checks with:
 
 ```bash
-mise exec -- zig build test-protocols -Dtls=true -Dhttp=true \
-  -Dopenssl=deps/openssl-install -Dhttp-deps=deps/http-install \
-  -De2e-python=.run/venv/bin/python
+mise run test:protocols
 ```
 
 The protocol suite also downloads large HTTP/3 responses with small flow-control
@@ -159,8 +158,7 @@ parameters and QPACK) and the HTTP/2 codec test; connection behaviour is
 covered by the protocol suite. Run them alone with:
 
 ```bash
-mise exec -- zig build test-quic test-h2-codec -Dtls=true -Dhttp=true \
-  -Dopenssl=deps/openssl-install -Dhttp-deps=deps/http-install
+mise run test:quic
 ```
 
 The package also builds and tests on its own from `modules/quic`; see its
@@ -203,8 +201,8 @@ credential retries, changes during issuance, and prevention of reload loops.
 ## HTTP error regression checks
 
 ```bash
-python3 tests/error-pages.py
-python3 tests/error-pages.py /absolute/path/to/zhttpd
+mise run test:error-pages
+mise run test:error-pages -- /absolute/path/to/zhttpd
 ```
 
 This uses Python's standard library and a temporary config and port. It checks
@@ -237,14 +235,14 @@ Build the TLS binary and comparison nginx using the
 [TLS instructions](getting-started.md#build-with-tls), then:
 
 ```bash
-scripts/gen-certs.sh
-scripts/smoke.sh
+mise run deps:certs
+mise run smoke
 ```
 
 To run only zhttpd:
 
 ```bash
-NGINX=none scripts/smoke.sh
+NGINX=none mise run smoke
 ```
 
 The smoke script still needs a TLS-enabled zhttpd binary when nginx is disabled.
@@ -267,8 +265,8 @@ test certificates. It is not needed for the self-contained unit tests.
 ## Benchmarks
 
 ```bash
-bench/run.sh --quick
-bench/run.sh
+mise run bench -- --quick
+mise run bench
 ```
 
 Read [the plan](../bench/PLAN.md) for prerequisites and methodology, and

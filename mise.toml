@@ -46,14 +46,20 @@ depends = ["deps:tls", "deps:http"]
 run = "bash scripts/build-zhttpd.sh"
 
 [tasks."build:minimal"]
+description = "HTTP/1.x build without TLS libraries (zig build)"
 run = "zig build"
 
+
 [tasks.test]
+description = "Independent module and fixture unit tests (zig build test)"
 run = "zig build test"
 
+
 [tasks."test:e2e"]
+description = "Complete wire suite with TLS, HTTP/2 and HTTP/3 (prepares dependencies)"
 depends = ["deps"]
 run = "zig build test-e2e -Dtls=true -Dhttp=true -Dopenssl=deps/openssl-install -Dhttp-deps=deps/http-install -De2e-python=.run/venv/bin/python"
+
 
 [tasks."deps:nginx"]
 description = "Build the reference nginx for compatibility tests"
@@ -61,21 +67,77 @@ depends = ["deps:tls"]
 run = "bash scripts/build-nginx.sh"
 
 [tasks.examples]
+description = "Build shared WebSocket examples in Zig, C and C++"
 run = "zig build examples"
 
+
 [tasks.wsgi]
+description = "Run the sample WSGI application (modules/wsgi/server.py)"
 run = "python modules/wsgi/server.py"
 
+
 [tasks.serve]
+description = "Build the full server and run zig-out/bin/zhttpd -c config.toml"
 depends = ["build"]
 run = "zig-out/bin/zhttpd -c config.toml"
 
+
 [tasks."deps:certs"]
+description = "Generate self-signed local certificates in bench/certs/"
 depends = ["deps:tls"]
 run = "bash scripts/gen-certs.sh"
 
+
 [tasks."build:raft"]
+description = "Build the optional Raft companion (scripts/build-raft.sh)"
 run = "bash scripts/build-raft.sh"
 
+
 [tasks."test:raft"]
+description = "Go race tests for modules/raft and zig build test-raft-e2e"
 run = ["go -C modules/raft test -race ./...", "zig build test-raft-e2e"]
+
+# Additional wrappers for documented zig build / script entry points.
+# Not tasks: bench/lima VM lifecycle (zhttpd-bench, zhttpd-tls-perf).
+[tasks."test:protocols"]
+description = "HTTP/1.1, HTTP/2 and HTTP/3 wire tests (prepares dependencies)"
+depends = ["deps"]
+run = "zig build test-protocols -Dtls=true -Dhttp=true -Dopenssl=deps/openssl-install -Dhttp-deps=deps/http-install -De2e-python=.run/venv/bin/python"
+
+[tasks."test:quic"]
+description = "zquic transport unit tests and HTTP/2 codec tests (prepares TLS and HTTP deps)"
+depends = ["deps:tls", "deps:http"]
+run = "zig build test-quic test-h2-codec -Dtls=true -Dhttp=true -Dopenssl=deps/openssl-install -Dhttp-deps=deps/http-install"
+
+[tasks."deps:aws-lc"]
+description = "Build the pinned AWS-LC TLS backend (scripts/build-aws-lc.sh)"
+run = "bash scripts/build-aws-lc.sh"
+
+[tasks."build:aws-lc"]
+description = "ReleaseFast HTTP/1.x build with the AWS-LC TLS backend"
+depends = ["deps:aws-lc"]
+run = "zig build -Doptimize=ReleaseFast -Dtls=true -Dtls-backend=aws_lc -Dopenssl=deps/aws-lc-install"
+
+[tasks."test:aws-lc"]
+description = "Unit tests for a ReleaseFast AWS-LC TLS build"
+depends = ["deps:aws-lc"]
+run = "zig build test -Doptimize=ReleaseFast -Dtls=true -Dtls-backend=aws_lc -Dopenssl=deps/aws-lc-install"
+
+[tasks.smoke]
+description = "Local smoke checks via scripts/smoke.sh (needs a TLS-enabled binary; set NGINX=none to skip nginx). Extra args go to the script"
+depends = ["build", "deps:certs"]
+run = "bash scripts/smoke.sh"
+
+[tasks.bench]
+description = "Compare zhttpd to nginx via bench/run.sh (full plan, or pass -- --quick). Prepares the full build, reference nginx and certs"
+depends = ["build", "deps:nginx", "deps:certs"]
+run = "bash bench/run.sh"
+
+[tasks."test:error-pages"]
+description = "HTTP error-page regression checks (python3 tests/error-pages.py; default binary zig-out/bin/zhttpd). Extra args pass through"
+run = "python3 tests/error-pages.py"
+
+[tasks."test:lb"]
+description = "Load-balancer unit tests and wire tests (zig build test-load-balancer test-load-balancer-e2e)"
+run = "zig build test-load-balancer test-load-balancer-e2e"
+
