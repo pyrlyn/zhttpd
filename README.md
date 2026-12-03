@@ -95,6 +95,9 @@ and servers share the loopback interface, which caps both: requests/s zhttpd / n
 0.96x at 10 MiB, 0.99-1.01x with a new connection per request, 1.00x for a tiny dynamic
 response; p99 at 1 KiB 1.00 vs 1.35 ms; peak RSS 13-18 MiB vs 45-46 MiB; startup 5.9 vs
 7.3 ms. Charts, method and the mapping of metrics: [docs/benchmarks/macos](docs/benchmarks/macos/README.md).
+An oha 1.17.0 cross-check on AC power (same method; the oha binary is x86_64 under
+Rosetta) was slower than the Go generator on both servers, so the Go figures stay
+primary. Details: [docs/benchmarks/macos/oha-cross-check.md](docs/benchmarks/macos/oha-cross-check.md).
 
 ![macOS overview](docs/benchmarks/macos/zhttpd-vs-nginx-macos-overview.svg)
 

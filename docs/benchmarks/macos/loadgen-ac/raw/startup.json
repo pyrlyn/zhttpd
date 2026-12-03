@@ -1,0 +1,122 @@
+[
+ {
+  "server": "zhttpd",
+  "rep": 1,
+  "startup_ms": 16.788790991995484,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "nginx",
+  "rep": 1,
+  "startup_ms": 8.720167010324076,
+  "idle_rss_kib": 43616
+ },
+ {
+  "server": "nginx",
+  "rep": 2,
+  "startup_ms": 8.7739999871701,
+  "idle_rss_kib": 43616
+ },
+ {
+  "server": "zhttpd",
+  "rep": 2,
+  "startup_ms": 7.3785000131465495,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "zhttpd",
+  "rep": 3,
+  "startup_ms": 6.965958018554375,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "nginx",
+  "rep": 3,
+  "startup_ms": 8.233458996983245,
+  "idle_rss_kib": 43648
+ },
+ {
+  "server": "nginx",
+  "rep": 4,
+  "startup_ms": 8.165500010363758,
+  "idle_rss_kib": 43664
+ },
+ {
+  "server": "zhttpd",
+  "rep": 4,
+  "startup_ms": 6.920624990016222,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "zhttpd",
+  "rep": 5,
+  "startup_ms": 7.758749998174608,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "nginx",
+  "rep": 5,
+  "startup_ms": 8.81925001158379,
+  "idle_rss_kib": 43808
+ },
+ {
+  "server": "nginx",
+  "rep": 6,
+  "startup_ms": 8.972917014034465,
+  "idle_rss_kib": 43808
+ },
+ {
+  "server": "zhttpd",
+  "rep": 6,
+  "startup_ms": 9.949208004400134,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "zhttpd",
+  "rep": 7,
+  "startup_ms": 7.2402500081807375,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "nginx",
+  "rep": 7,
+  "startup_ms": 8.86299999547191,
+  "idle_rss_kib": 43664
+ },
+ {
+  "server": "nginx",
+  "rep": 8,
+  "startup_ms": 8.719666977412999,
+  "idle_rss_kib": 43696
+ },
+ {
+  "server": "zhttpd",
+  "rep": 8,
+  "startup_ms": 7.6550410012714565,
+  "idle_rss_kib": 11504
+ },
+ {
+  "server": "zhttpd",
+  "rep": 9,
+  "startup_ms": 7.062624994432554,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "nginx",
+  "rep": 9,
+  "startup_ms": 8.098582999082282,
+  "idle_rss_kib": 43808
+ },
+ {
+  "server": "nginx",
+  "rep": 10,
+  "startup_ms": 7.904375001089647,
+  "idle_rss_kib": 43664
+ },
+ {
+  "server": "zhttpd",
+  "rep": 10,
+  "startup_ms": 8.471832989016548,
+  "idle_rss_kib": 11744
+ }
+]

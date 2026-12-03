@@ -97,3 +97,46 @@ class ChartTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OhaParseTest(unittest.TestCase):
+    def test_parse_oha_counts_2xx_and_converts_latency(self):
+        import run_macos
+        raw = json.dumps({
+            'summary': {'successRate': 1.0, 'total': 10.0, 'slowest': 0.02, 'fastest': 0.0001,
+                        'average': 0.001, 'requestsPerSec': 1000.0, 'totalData': 1024000, 'sizePerSec': 102400.0},
+            'latencyPercentiles': {'p50': 0.001, 'p95': 0.002, 'p99': 0.003},
+            'statusCodeDistribution': {'200': 10000},
+            'errorDistribution': {},
+        })
+        r = run_macos.parse_oha(raw, '/static/1k.bin', True, 64)
+        self.assertEqual(r['requests_per_s'], 1000.0)
+        self.assertEqual(r['requests'], 10000)
+        self.assertEqual(r['errors'], 0)
+        self.assertAlmostEqual(r['p99'] if 'p99' in r else r['latency_ms']['p99'], 3.0)
+
+
+class CompareTest(unittest.TestCase):
+    def test_compare_lists_both_clients(self):
+        go = {'environment': 'go-env', 'summary': [
+            {'scenario': '1k-ka-c64', 'server': 'zhttpd', 'group': 'size', 'size': '1k',
+             'rps': 100, 'p99_ms': 1.0, 'keepalive': True},
+            {'scenario': '1k-ka-c64', 'server': 'nginx', 'group': 'size', 'size': '1k',
+             'rps': 50, 'p99_ms': 2.0, 'keepalive': True},
+        ]}
+        oha = {'environment': 'oha-env', 'summary': [
+            {'scenario': '1k-ka-c64', 'server': 'zhttpd', 'group': 'size', 'size': '1k',
+             'rps': 80, 'p99_ms': 1.5, 'keepalive': True},
+            {'scenario': '1k-ka-c64', 'server': 'nginx', 'group': 'size', 'size': '1k',
+             'rps': 50, 'p99_ms': 2.0, 'keepalive': True},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            g, o = Path(tmp) / 'go', Path(tmp) / 'oha'
+            g.mkdir(); o.mkdir()
+            (g / 'results.json').write_text(json.dumps(go))
+            (o / 'results.json').write_text(json.dumps(oha))
+            table = report_macos.compare_clients(g, o)
+        self.assertIn('go-env', table)
+        self.assertIn('| 1k-ka-c64 | zhttpd | 100 | 80 | 0.80x |', table)
+        self.assertIn('2.00x', table)  # go zhttpd/nginx
+        self.assertIn('1.60x', table)  # oha zhttpd/nginx

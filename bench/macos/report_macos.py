@@ -222,6 +222,48 @@ def report(run_dir, scenarios, servers, out_dir=DOCS):
         print('wrote', p.relative_to(ROOT) if p.is_relative_to(ROOT) else p)
 
 
+
+
+def compare_clients(go_path, oha_path, servers=None):
+    """Side-by-side table of two result sets (docs dir or results.json parent)."""
+    servers = servers or (OURS_NAME, BASE_NAME)
+
+    def load(path):
+        path = Path(path)
+        data = path if path.name == 'results.json' else path / 'results.json'
+        return json.loads(data.read_text())
+
+    go, oha = load(go_path), load(oha_path)
+    go_env, oha_env = go.get('environment') or '', oha.get('environment') or ''
+    lines = [
+        '| scenario | server | Go req/s | oha req/s | oha / Go | Go p99 ms | oha p99 ms | Go ratio vs nginx | oha ratio vs nginx |',
+        '|---|---|---:|---:|---:|---:|---:|---:|---:|',
+    ]
+    seen = []
+    for row in go['summary']:
+        key = (row['scenario'], row['server'])
+        if key in seen or row['group'] == 'sweep' and row['size'] == '1k@c64':
+            continue
+        seen.append(key)
+        other = next((r for r in oha['summary'] if r['scenario'] == row['scenario'] and r['server'] == row['server']), None)
+        if other is None:
+            continue
+        def vs_nginx(summary, scenario, value_key):
+            z = next((r for r in summary if r['scenario'] == scenario and r['server'] == OURS_NAME), None)
+            n = next((r for r in summary if r['scenario'] == scenario and r['server'] == BASE_NAME), None)
+            if not z or not n or not n.get(value_key):
+                return '-'
+            return f"{z[value_key] / n[value_key]:.2f}x"
+        go_ratio = vs_nginx(go['summary'], row['scenario'], 'rps') if row['server'] == OURS_NAME else ''
+        oha_ratio = vs_nginx(oha['summary'], row['scenario'], 'rps') if row['server'] == OURS_NAME else ''
+        rel = ratio(other['rps'], row['rps'])
+        lines.append(
+            f"| {row['scenario']} | {row['server']} | {row['rps']:,.0f} | {other['rps']:,.0f} | {rel} | "
+            f"{row['p99_ms']:.3f} | {other['p99_ms']:.3f} | {go_ratio} | {oha_ratio} |")
+    head = (f"Go load generator: {go_env}\noha: {oha_env}\n\n")
+    return head + '\n'.join(lines) + '\n'
+
+
 def redraw(out_dir=DOCS):
     """Redraw the SVG charts from the committed results.json and env.json (no benchmark run)."""
     data = json.loads((out_dir / 'results.json').read_text())

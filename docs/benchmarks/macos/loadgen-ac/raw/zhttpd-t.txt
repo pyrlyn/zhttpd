@@ -1,0 +1,5 @@
+zhttpd: [warn] "accept_mutex" directive is not implemented by zhttpd, ignored in /Users/listepo/grok/zhttpd-bench/bench/run/macos/nginx.conf:14
+zhttpd: [warn] "tcp_nopush" directive is not implemented by zhttpd, ignored: headers and first body bytes are already coalesced in /Users/listepo/grok/zhttpd-bench/bench/run/macos/nginx.conf:25
+zhttpd: the configuration file /Users/listepo/grok/zhttpd-bench/bench/run/macos/nginx.conf syntax is ok
+zhttpd: configuration file /Users/listepo/grok/zhttpd-bench/bench/run/macos/nginx.conf test is successful
+zhttpd: note: 0 unknown and 2 accepted-but-ignored directive uses (see warnings above)

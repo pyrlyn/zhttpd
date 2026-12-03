@@ -50,6 +50,20 @@ zhttpd is ahead where per-request work in user space matters (small files with k
 the work (new connection per request, the 10 MiB file, the tiny dynamic answer) both
 servers are within their spread of each other.
 
+## oha cross-check
+
+After `mise use -g aqua:hatoo/oha`, the six headline scenarios were re-run with
+**oha 1.17.0** on AC power (the published run above was on battery, so the Go
+generator was also re-run on AC). oha was slower than the Go generator on both
+servers (about 0.73–0.89x requests/s); the Go generator stays primary. zhttpd /
+nginx on 1 KiB keep-alive was 1.14x with oha versus 1.39x with Go on the same
+AC run (published battery: 1.36x). The other scenarios stay near 1x.
+
+The oha binary mise installed is x86_64 and runs under Rosetta. Keep-alive-off
+with oha cannot use a 10 s window on macOS (TIME_WAIT). Full table, caveats and
+raw data: [oha-cross-check.md](oha-cross-check.md). Wrapper:
+`python3 bench/macos/run_macos.py run --client oha`.
+
 ## What is measured (mapping from the rtok benchmark metrics)
 
 The rtok compare scripts measure tool output (tokens, JSON, outlines, repo maps, graph
@@ -114,7 +128,9 @@ mise run build           # zig-out/bin/zhttpd
 mise run deps:nginx      # tools/nginx/sbin/nginx from the pinned source in deps/
 python3 bench/macos/run_macos.py run          # about 30 min; writes docs/benchmarks/macos/
 python3 bench/macos/run_macos.py run --quick  # smoke: 1 repetition, 3 s windows
+python3 bench/macos/run_macos.py run --client oha   # needs `mise use -g aqua:hatoo/oha`
 python3 bench/macos/run_macos.py report bench/results/macos-<stamp>   # re-render only
+python3 bench/macos/run_macos.py compare docs/benchmarks/macos/loadgen-ac docs/benchmarks/macos/oha
 ```
 
 `WORKERS`, `LOADGEN_PROCS`, `DURATION`, `WARMUP`, `REPS`, `STARTUP_REPS` and `PORT` override

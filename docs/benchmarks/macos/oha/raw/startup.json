@@ -1,0 +1,122 @@
+[
+ {
+  "server": "zhttpd",
+  "rep": 1,
+  "startup_ms": 61.664040986215696,
+  "idle_rss_kib": 11664
+ },
+ {
+  "server": "nginx",
+  "rep": 1,
+  "startup_ms": 24.513332988135517,
+  "idle_rss_kib": 43872
+ },
+ {
+  "server": "nginx",
+  "rep": 2,
+  "startup_ms": 23.781166994012892,
+  "idle_rss_kib": 43840
+ },
+ {
+  "server": "zhttpd",
+  "rep": 2,
+  "startup_ms": 16.060833004303277,
+  "idle_rss_kib": 11760
+ },
+ {
+  "server": "zhttpd",
+  "rep": 3,
+  "startup_ms": 29.79066700208932,
+  "idle_rss_kib": 11728
+ },
+ {
+  "server": "nginx",
+  "rep": 3,
+  "startup_ms": 22.336333990097046,
+  "idle_rss_kib": 43744
+ },
+ {
+  "server": "nginx",
+  "rep": 4,
+  "startup_ms": 15.35195900942199,
+  "idle_rss_kib": 43664
+ },
+ {
+  "server": "zhttpd",
+  "rep": 4,
+  "startup_ms": 7.800291990861297,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "zhttpd",
+  "rep": 5,
+  "startup_ms": 33.822333003627136,
+  "idle_rss_kib": 11744
+ },
+ {
+  "server": "nginx",
+  "rep": 5,
+  "startup_ms": 22.407166979974136,
+  "idle_rss_kib": 44128
+ },
+ {
+  "server": "nginx",
+  "rep": 6,
+  "startup_ms": 20.246500003850088,
+  "idle_rss_kib": 43824
+ },
+ {
+  "server": "zhttpd",
+  "rep": 6,
+  "startup_ms": 6.7696670012082905,
+  "idle_rss_kib": 11616
+ },
+ {
+  "server": "zhttpd",
+  "rep": 7,
+  "startup_ms": 7.11733300704509,
+  "idle_rss_kib": 11760
+ },
+ {
+  "server": "nginx",
+  "rep": 7,
+  "startup_ms": 9.202915971400216,
+  "idle_rss_kib": 43872
+ },
+ {
+  "server": "nginx",
+  "rep": 8,
+  "startup_ms": 12.432207993697375,
+  "idle_rss_kib": 43936
+ },
+ {
+  "server": "zhttpd",
+  "rep": 8,
+  "startup_ms": 14.016083005117252,
+  "idle_rss_kib": 11840
+ },
+ {
+  "server": "zhttpd",
+  "rep": 9,
+  "startup_ms": 11.142916977405548,
+  "idle_rss_kib": 11696
+ },
+ {
+  "server": "nginx",
+  "rep": 9,
+  "startup_ms": 23.355834011454135,
+  "idle_rss_kib": 43824
+ },
+ {
+  "server": "nginx",
+  "rep": 10,
+  "startup_ms": 12.266125006135553,
+  "idle_rss_kib": 44064
+ },
+ {
+  "server": "zhttpd",
+  "rep": 10,
+  "startup_ms": 13.298792007844895,
+  "idle_rss_kib": 11632
+ }
+]
