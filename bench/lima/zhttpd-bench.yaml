@@ -1,5 +1,5 @@
 # Dedicated Linux aarch64 bench VM for zhttpd vs nginx (epoll + reuseport).
-# The supported shape matches the running instance: 8 vCPU, 8 GiB, 20 GiB disk,
+# The supported shape matches the running instance: 8 vCPU, 8 GiB, 40 GiB disk,
 # Ubuntu 26.04 (vz). Create or start ONLY this instance, from the zhttpd
 # repository root:
 #   limactl create --name=zhttpd-bench --tty=false bench/lima/zhttpd-bench.yaml
@@ -12,7 +12,7 @@ base:
   - template:ubuntu-26.04
 cpus: 8
 memory: "8GiB"
-disk: "20GiB"
+disk: "40GiB"
 vmType: "vz"
 # No host mounts: copy the repository into the guest (see README).
 # An earlier comment claimed there were no mounts while still mounting "~".

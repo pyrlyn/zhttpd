@@ -9,7 +9,7 @@ Do **not** start, stop, delete, or edit:
 - Colima
 - `tc-prod-1` / `tc-prod-2` (other work)
 
-The supported shape is 8 vCPU, 8 GiB RAM, 20 GiB disk, Ubuntu 26.04 (`vmType:
+The supported shape is 8 vCPU, 8 GiB RAM, 40 GiB disk, Ubuntu 26.04 (`vmType:
 vz`), with **no host mounts** and timezone `Europe/Kyiv`.
 
 Do not run benches while `infra-test` is under load. Together the two VMs can
