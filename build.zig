@@ -2,6 +2,21 @@ const std = @import("std");
 
 const E2eGroup = enum { core, reload, tls, sni, acme, encryption, rotation, acme_reload, acme_auto };
 
+/// The system C compiler's builtins archive (libgcc.a) when the target links the
+/// system glibc, else null.
+fn systemBuiltins(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8 {
+    if (!target.query.isNative() or !target.result.isGnuLibC()) return null;
+    const cc = b.graph.environ_map.get("CC") orelse "cc";
+    const path = switch (b.runFallible(&.{ cc, "-print-libgcc-file-name" }, .{ .stderr_behavior = .ignore })) {
+        .success => |out| std.mem.trim(u8, out, " \r\n"),
+        else => return null,
+    };
+    // An unknown library is echoed back as a bare name.
+    if (!std.fs.path.isAbsolute(path)) return null;
+    std.Io.Dir.cwd().access(b.graph.io, path, .{}) catch return null;
+    return path;
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -174,6 +189,13 @@ pub fn build(b: *std.Build) void {
         exe.link_data_sections = true;
         exe.setLinkerScript(b.path("src/hot-layout.ld"));
     }
+    // compiler_rt keeps weak byte-loop memcpy, memset, memcmp and strlen in the
+    // one object that also holds its builtins, and a statically linked
+    // definition beats libc.so's, so OpenSSL and nghttp2 would run those
+    // instead of glibc's vectorized routines. Resolving the builtins from the
+    // C toolchain's archive first keeps that object out of the link;
+    // compiler_rt remains the fallback for symbols only it has (safe modes).
+    if (systemBuiltins(b, target)) |path| exe.root_module.addObjectFile(.{ .cwd_relative = path });
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
