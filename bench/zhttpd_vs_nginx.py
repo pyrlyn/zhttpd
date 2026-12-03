@@ -9,7 +9,7 @@
 bench/zhttpd-vs-nginx.scenarios: one identical rendered nginx.conf for both
 servers, one worker each pinned to CPU 0, oha pinned to CPU 1, ABBA order.
 `report` writes docs/benchmarks/: results.json, results.csv, results.md,
-one chart per size class (PNG + SVG), env.txt, nginx.conf and raw/.
+one SVG chart per size class, env.txt, nginx.conf and raw/.
 Everything runs inside the Lima VM; nothing is installed on the host.
 """
 import csv
@@ -253,7 +253,7 @@ def write_table(summary):
 
 
 def charts(summary):
-    # One chart per size class (SVG + PNG) with the pyrlyn-charts library; see docs/benchmarks/charts/.
+    # One SVG chart per size class with the pyrlyn-charts library; see docs/benchmarks/charts/.
     sys.path.insert(0, str(DOCS / 'charts'))
     import zhttpd_charts
     zhttpd_charts.main([])

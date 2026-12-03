@@ -16,10 +16,10 @@ compatibility, `zhttpd -c nginx.conf`; nginx with the same file unchanged). zhtt
 every directive in it and ignores two (`accept_mutex`, `tcp_nopush`;
 [`zhttpd -t` output](docs/benchmarks/raw/zhttpd-t.txt)).
 
-![1 KiB](docs/benchmarks/zhttpd-vs-nginx-1k.png)
-![100 KiB](docs/benchmarks/zhttpd-vs-nginx-100k.png)
-![1 MiB](docs/benchmarks/zhttpd-vs-nginx-1m.png)
-![10 MiB](docs/benchmarks/zhttpd-vs-nginx-10m.png)
+![1 KiB](docs/benchmarks/zhttpd-vs-nginx-1k.svg)
+![100 KiB](docs/benchmarks/zhttpd-vs-nginx-100k.svg)
+![1 MiB](docs/benchmarks/zhttpd-vs-nginx-1m.svg)
+![10 MiB](docs/benchmarks/zhttpd-vs-nginx-10m.svg)
 
 | size | server | requests/s (keep-alive) | p50 / p95 / p99 ms | new connections/s | peak / avg RSS MiB |
 |---|---|---:|---:|---:|---:|
@@ -85,6 +85,18 @@ Earlier harness runs and methodology: [bench/PLAN.md](bench/PLAN.md),
 [HTTP/3 large responses](bench/H3-LARGE-OPTIMIZATION.md),
 [bounded buffering](bench/H3-THROUGHPUT-OPTIMIZATION.md),
 [multiplexed memory](bench/MUX-MEMORY-OPTIMIZATION.md).
+
+### Native macOS run
+
+A second run directly on an Apple M3 Max (macOS 27.0.1, no VM), 4 workers for each server,
+one shared config, logs off, nginx 1.30.6, medians of 5 repetitions after a warm-up. Client
+and servers share the loopback interface, which caps both: requests/s zhttpd / nginx are
+**1.36x** for 1 KiB keep-alive (102,158 vs 75,356), 1.05x at 100 KiB, 1.21x at 1 MiB,
+0.96x at 10 MiB, 0.99-1.01x with a new connection per request, 1.00x for a tiny dynamic
+response; p99 at 1 KiB 1.00 vs 1.35 ms; peak RSS 13-18 MiB vs 45-46 MiB; startup 5.9 vs
+7.3 ms. Charts, method and the mapping of metrics: [docs/benchmarks/macos](docs/benchmarks/macos/README.md).
+
+![macOS overview](docs/benchmarks/macos/zhttpd-vs-nginx-macos-overview.svg)
 
 ## Build
 

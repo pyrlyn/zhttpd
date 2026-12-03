@@ -2,13 +2,14 @@
 
 Run on 2026-12-02 in the Lima VM `zhttpd-bench` (8 vCPU, 8 GiB, Ubuntu 26.04, Linux 7.0).
 Summary, charts and conclusions: [README "Benchmarks"](../../README.md#benchmarks).
+A second, native macOS run (no VM, 4 workers each) is in [`macos/`](macos/README.md).
 
 ## Files
 
 | file | content |
 |---|---|
 | `nginx.conf` | the rendered config; **the same file** was loaded by zhttpd (`-c`) and nginx (`-c`) |
-| `zhttpd-vs-nginx-{1k,100k,1m,10m}.{png,svg}` | charts per size class, drawn by `charts/zhttpd_charts.py` (see below) |
+| `zhttpd-vs-nginx-{1k,100k,1m,10m}.svg` | charts per size class, drawn by `charts/zhttpd_charts.py` (see below) |
 | `charts/` | `zhttpd_charts.py` (reads `results.json`, draws with the shared [pyrlyn-charts](https://github.com/pyrlyn/benchcharts) library) and its `requirements.txt` |
 | `results.md` | full table: RPS, p50/p95/p99, connections/s, peak/avg RSS, CPU, per-CPU efficiency |
 | `results.csv`, `results.json` | per-scenario medians (`summary`) and every run (`runs`) |
@@ -54,10 +55,9 @@ this run used `~/zhttpd-bench-tools-ktls`). Without `LOAD_CPUS` oha is pinned to
 
 ```bash
 python3 -m pip install -r docs/benchmarks/charts/requirements.txt   # pyrlyn-charts, standard library only
-python3 docs/benchmarks/charts/zhttpd_charts.py   # results.json -> zhttpd-vs-nginx-{1k,100k,1m,10m}.{svg,png}
+python3 docs/benchmarks/charts/zhttpd_charts.py   # results.json -> zhttpd-vs-nginx-{1k,100k,1m,10m}.svg
 ```
 
-CI regenerates the SVGs and fails if they differ from the committed ones. The SVGs are always written; the PNGs need Chrome or Chromium,
-`rsvg-convert`, `resvg` or `cairosvg` and are skipped with a warning if none is installed (`report`
+CI regenerates the SVGs and fails if they differ from the committed ones. Charts are SVG only (`report`
 above calls the same script). Accent blue is zhttpd, gray is nginx; the colours read on both the GitHub
 light and dark themes.

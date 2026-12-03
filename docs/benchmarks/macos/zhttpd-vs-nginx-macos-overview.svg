@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1205" viewBox="0 0 960 1205" role="img" aria-label="zhttpd vs nginx 1.30.6 on macOS: concurrency sweep, dynamic response, CPU efficiency, startup, idle memory, binary size" font-family="'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">
+<title>zhttpd vs nginx 1.30.6: concurrency, dynamic response and process cost</title>
+<text x="32" y="40.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" fill="#3B7DF0">ZHTTPD · BENCHMARKS · MACOS</text>
+<text x="32" y="70.0" font-size="24" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">zhttpd vs nginx 1.30.6: concurrency, dynamic response and process cost</text>
+<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">HTTP/1.1 over loopback, one shared nginx.conf. Apple M3 Max, 16 CPUs, 64 GiB, macOS 27.0.1 (arm64), native, 4 workers</text>
+<text x="32" y="112.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">each. Median of 5 runs.</text>
+<rect x="32.5" y="132.5" width="75.8" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="50" cy="145" r="4.5" fill="#3B7DF0"/>
+<text x="62" y="149.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">zhttpd</text>
+<rect x="116.25999999999999" y="132.5" width="117.5" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="133.76" cy="145" r="4.5" fill="#8B949E"/>
+<text x="145.8" y="149.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">nginx 1.30.6</text>
+<rect x="32.5" y="184.5" width="437.0" height="313" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="215.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Concurrency sweep</text>
+<text x="52.0" y="234.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">1 KIB FILE, KEEP-ALIVE · HIGHER IS BETTER</text>
+<line x1="94.8" y1="246" x2="94.8" y2="450" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="94.8" y="466.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="175.7" y1="246" x2="175.7" y2="450" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="175.7" y="466.0" font-size="10.5" text-anchor="middle" fill="#727B87">50k</text>
+<line x1="256.7" y1="246" x2="256.7" y2="450" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="256.7" y="466.0" font-size="10.5" text-anchor="middle" fill="#727B87">100k</text>
+<line x1="337.6" y1="246" x2="337.6" y2="450" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="337.6" y="466.0" font-size="10.5" text-anchor="middle" fill="#727B87">150k</text>
+<text x="216.2" y="486.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">requests per second</text>
+<text x="84.8" y="275.5" font-size="12" text-anchor="end" fill="#727B87">c1</text>
+<rect x="94.8" y="250" width="35.5" height="12" rx="3.5" fill="#3B7DF0"/>
+<path d="M130.2 264.5V269.5M130.2 267H130.4M130.4 264.5V269.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="137.4" y="260.0" font-size="12" font-weight="700" fill="#3B7DF0">21,948</text>
+<rect x="406.5" y="248.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="259.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.06×</text>
+<rect x="94.8" y="273" width="33.6" height="12" rx="3.5" fill="#8B949E"/>
+<path d="M128.1 287.5V292.5M128.1 290H128.6M128.6 287.5V292.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="135.6" y="283.0" font-size="12" font-weight="700" fill="#727B87">20,733</text>
+<text x="84.8" y="326.5" font-size="12" text-anchor="end" fill="#727B87">c16</text>
+<rect x="94.8" y="301" width="151.1" height="12" rx="3.5" fill="#3B7DF0"/>
+<path d="M242.7 315.5V320.5M242.7 318H249.9M249.9 315.5V320.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="256.9" y="311.0" font-size="12" font-weight="700" fill="#3B7DF0">93,334</text>
+<rect x="406.5" y="299.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="310.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.22×</text>
+<rect x="94.8" y="324" width="123.7" height="12" rx="3.5" fill="#8B949E"/>
+<path d="M198.7 338.5V343.5M198.7 341H220.4M220.4 338.5V343.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="227.4" y="334.0" font-size="12" font-weight="700" fill="#727B87">76,392</text>
+<text x="84.8" y="377.5" font-size="12" text-anchor="end" fill="#727B87">c64</text>
+<rect x="94.8" y="352" width="165.4" height="12" rx="3.5" fill="#3B7DF0"/>
+<path d="M250.3 366.5V371.5M250.3 369H261.6M261.6 366.5V371.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="268.6" y="362.0" font-size="12" font-weight="700" fill="#3B7DF0">102,158</text>
+<rect x="406.5" y="350.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="361.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.36×</text>
+<rect x="94.8" y="375" width="122.0" height="12" rx="3.5" fill="#8B949E"/>
+<path d="M214.4 389.5V394.5M214.4 392H221.5M221.5 389.5V394.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="228.5" y="385.0" font-size="12" font-weight="700" fill="#727B87">75,356</text>
+<text x="84.8" y="428.5" font-size="12" text-anchor="end" fill="#727B87">c256</text>
+<rect x="94.8" y="403" width="163.3" height="12" rx="3.5" fill="#3B7DF0"/>
+<path d="M256.0 417.5V422.5M256.0 420H260.8M260.8 417.5V422.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="267.8" y="413.0" font-size="12" font-weight="700" fill="#3B7DF0">100,888</text>
+<rect x="406.5" y="401.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="412.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.33×</text>
+<rect x="94.8" y="426" width="123.0" height="12" rx="3.5" fill="#8B949E"/>
+<path d="M215.1 440.5V445.5M215.1 443H222.0M222.0 440.5V445.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="229.0" y="436.0" font-size="12" font-weight="700" fill="#727B87">75,966</text>
+<rect x="490.5" y="184.5" width="437.0" height="313" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="510.0" y="215.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Tiny dynamic response</text>
+<text x="510.0" y="234.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">`RETURN 200 &quot;3&quot;`, KEEP-ALIVE, 64 CONNECTIONS · HIGHER IS BETTER</text>
+<line x1="610.4" y1="246" x2="610.4" y2="317" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="610.4" y="333.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="672.1" y1="246" x2="672.1" y2="317" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="672.1" y="333.0" font-size="10.5" text-anchor="middle" fill="#727B87">50k</text>
+<line x1="733.9" y1="246" x2="733.9" y2="317" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="733.9" y="333.0" font-size="10.5" text-anchor="middle" fill="#727B87">100k</text>
+<line x1="795.6" y1="246" x2="795.6" y2="317" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="795.6" y="333.0" font-size="10.5" text-anchor="middle" fill="#727B87">150k</text>
+<text x="703.0" y="353.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">requests per second</text>
+<text x="600.4" y="265.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">zhttpd</text>
+<rect x="610.4" y="250" width="126.1" height="22" rx="3.5" fill="#3B7DF0"/>
+<path d="M736.3 274.5V279.5M736.3 277H738.0M738.0 274.5V279.5" stroke="#3B7DF0" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="745.0" y="265.0" font-size="12" font-weight="700" fill="#3B7DF0">102,165</text>
+<rect x="864.5" y="253.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="886.2" y="264.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.00×</text>
+<text x="600.4" y="298.0" font-size="12" font-weight="700" text-anchor="end" fill="#727B87">nginx 1.30.6</text>
+<rect x="610.4" y="283" width="126.3" height="22" rx="3.5" fill="#8B949E"/>
+<path d="M730.7 307.5V312.5M730.7 310H739.1M739.1 307.5V312.5" stroke="#8B949E" stroke-width="1.25" stroke-linecap="round" fill="none"/>
+<text x="746.1" y="298.0" font-size="12" font-weight="700" fill="#727B87">102,320</text>
+<rect x="32.5" y="518.5" width="437.0" height="249" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="549.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Dynamic response latency</text>
+<text x="52.0" y="568.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">KEEP-ALIVE, 64 CONNECTIONS · LOWER IS BETTER</text>
+<line x1="87.6" y1="580" x2="87.6" y2="685" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="87.6" y="701.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="157.3" y1="580" x2="157.3" y2="685" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="157.3" y="701.0" font-size="10.5" text-anchor="middle" fill="#727B87">250</text>
+<line x1="227.0" y1="580" x2="227.0" y2="685" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="227.0" y="701.0" font-size="10.5" text-anchor="middle" fill="#727B87">500</text>
+<line x1="296.7" y1="580" x2="296.7" y2="685" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="296.7" y="701.0" font-size="10.5" text-anchor="middle" fill="#727B87">750</text>
+<line x1="366.4" y1="580" x2="366.4" y2="685" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="366.4" y="701.0" font-size="10.5" text-anchor="middle" fill="#727B87">1,000</text>
+<text x="227.0" y="721.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">microseconds</text>
+<text x="77.6" y="601.5" font-size="12" text-anchor="end" fill="#727B87">p50</text>
+<rect x="87.6" y="584" width="170.5" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="265.1" y="594.0" font-size="12" font-weight="700" fill="#3B7DF0">612</text>
+<rect x="406.5" y="582.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="593.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.00×</text>
+<rect x="87.6" y="599" width="170.3" height="12" rx="3.5" fill="#8B949E"/>
+<text x="264.9" y="609.0" font-size="12" font-weight="700" fill="#727B87">611</text>
+<text x="77.6" y="636.5" font-size="12" text-anchor="end" fill="#727B87">p95</text>
+<rect x="87.6" y="619" width="246.7" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="341.3" y="629.0" font-size="12" font-weight="700" fill="#3B7DF0">885</text>
+<rect x="406.5" y="617.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="628.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.10×</text>
+<rect x="87.6" y="634" width="224.1" height="12" rx="3.5" fill="#8B949E"/>
+<text x="318.7" y="644.0" font-size="12" font-weight="700" fill="#727B87">804</text>
+<text x="77.6" y="671.5" font-size="12" text-anchor="end" fill="#727B87">p99</text>
+<rect x="87.6" y="654" width="261.5" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="356.1" y="664.0" font-size="12" font-weight="700" fill="#3B7DF0">938</text>
+<rect x="406.5" y="652.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="663.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.03×</text>
+<rect x="87.6" y="669" width="254.8" height="12" rx="3.5" fill="#8B949E"/>
+<text x="349.4" y="679.0" font-size="12" font-weight="700" fill="#727B87">914</text>
+<rect x="490.5" y="518.5" width="437.0" height="249" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="510.0" y="549.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Requests per server CPU-second</text>
+<text x="510.0" y="568.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">KEEP-ALIVE, 64 CONNECTIONS · HIGHER IS BETTER</text>
+<line x1="574.4" y1="580" x2="574.4" y2="720" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="574.4" y="736.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="650.5" y1="580" x2="650.5" y2="720" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="650.5" y="736.0" font-size="10.5" text-anchor="middle" fill="#727B87">20k</text>
+<line x1="726.7" y1="580" x2="726.7" y2="720" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="726.7" y="736.0" font-size="10.5" text-anchor="middle" fill="#727B87">40k</text>
+<line x1="802.8" y1="580" x2="802.8" y2="720" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="802.8" y="736.0" font-size="10.5" text-anchor="middle" fill="#727B87">60k</text>
+<text x="688.6" y="756.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">requests per CPU-second</text>
+<text x="564.4" y="601.5" font-size="12" text-anchor="end" fill="#727B87">1 KiB</text>
+<rect x="574.4" y="584" width="213.9" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="795.3" y="594.0" font-size="12" font-weight="700" fill="#3B7DF0">56,196</text>
+<rect x="864.5" y="582.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="886.2" y="593.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.42×</text>
+<rect x="574.4" y="599" width="150.2" height="12" rx="3.5" fill="#8B949E"/>
+<text x="731.6" y="609.0" font-size="12" font-weight="700" fill="#727B87">39,446</text>
+<text x="564.4" y="636.5" font-size="12" text-anchor="end" fill="#727B87">100 KiB</text>
+<rect x="574.4" y="619" width="102.3" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="683.7" y="629.0" font-size="12" font-weight="700" fill="#3B7DF0">26,884</text>
+<rect x="864.5" y="617.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="886.2" y="628.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.03×</text>
+<rect x="574.4" y="634" width="99.1" height="12" rx="3.5" fill="#8B949E"/>
+<text x="680.5" y="644.0" font-size="12" font-weight="700" fill="#727B87">26,044</text>
+<text x="564.4" y="671.5" font-size="12" text-anchor="end" fill="#727B87">1 MiB</text>
+<rect x="574.4" y="654" width="22.0" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="603.4" y="664.0" font-size="12" font-weight="700" fill="#3B7DF0">5,771</text>
+<rect x="864.5" y="652.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="886.2" y="663.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.20×</text>
+<rect x="574.4" y="669" width="18.2" height="12" rx="3.5" fill="#8B949E"/>
+<text x="599.6" y="679.0" font-size="12" font-weight="700" fill="#727B87">4,792</text>
+<text x="564.4" y="706.5" font-size="12" text-anchor="end" fill="#727B87">10 MiB</text>
+<rect x="574.4" y="689" width="2.6" height="12" rx="3.5" fill="#3B7DF0"/>
+<text x="584.0" y="699.0" font-size="12" font-weight="700" fill="#3B7DF0">690</text>
+<rect x="864.5" y="687.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="886.2" y="698.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">1.06×</text>
+<rect x="574.4" y="704" width="2.5" height="12" rx="3.5" fill="#8B949E"/>
+<text x="583.9" y="714.0" font-size="12" font-weight="700" fill="#727B87">649</text>
+<rect x="32.5" y="788.5" width="437.0" height="164" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="819.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Startup</text>
+<text x="52.0" y="838.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">SPAWN TO FIRST 200 RESPONSE · LOWER IS BETTER</text>
+<line x1="52.0" y1="850" x2="52.0" y2="905" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="52.0" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="128.8" y1="850" x2="128.8" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="128.8" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">2</text>
+<line x1="205.6" y1="850" x2="205.6" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="205.6" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">4</text>
+<line x1="282.4" y1="850" x2="282.4" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="282.4" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">6</text>
+<line x1="359.2" y1="850" x2="359.2" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="359.2" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">8</text>
+<text x="205.6" y="941.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">milliseconds</text>
+<rect x="52.0" y="854" width="224.8" height="22" rx="3.5" fill="#3B7DF0"/>
+<text x="283.8" y="869.0" font-size="12" font-weight="700" fill="#3B7DF0">5.85</text>
+<rect x="406.5" y="857.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="868.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.80×</text>
+<rect x="52.0" y="879" width="279.3" height="22" rx="3.5" fill="#8B949E"/>
+<text x="338.3" y="894.0" font-size="12" font-weight="700" fill="#727B87">7.27</text>
+<rect x="490.5" y="788.5" width="437.0" height="164" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="510.0" y="819.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Idle memory (RSS)</text>
+<text x="510.0" y="838.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">MASTER AND WORKERS AFTER STARTUP · LOWER IS BETTER</text>
+<line x1="510.0" y1="850" x2="510.0" y2="905" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="510.0" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="612.4" y1="850" x2="612.4" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="612.4" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">20</text>
+<line x1="714.8" y1="850" x2="714.8" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="714.8" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">40</text>
+<line x1="817.2" y1="850" x2="817.2" y2="905" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="817.2" y="921.0" font-size="10.5" text-anchor="middle" fill="#727B87">60</text>
+<text x="663.6" y="941.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">MiB</text>
+<rect x="510.0" y="854" width="58.1" height="22" rx="3.5" fill="#3B7DF0"/>
+<text x="575.1" y="869.0" font-size="12" font-weight="700" fill="#3B7DF0">11.3</text>
+<rect x="864.5" y="857.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="886.2" y="868.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.27×</text>
+<rect x="510.0" y="879" width="218.2" height="22" rx="3.5" fill="#8B949E"/>
+<text x="735.2" y="894.0" font-size="12" font-weight="700" fill="#727B87">42.6</text>
+<rect x="32.5" y="973.5" width="437.0" height="164" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="1004.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Binary size</text>
+<text x="52.0" y="1023.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">STATIC OPENSSL IN BOTH · LOWER IS BETTER</text>
+<line x1="52.0" y1="1035" x2="52.0" y2="1090" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="52.0" y="1106.0" font-size="10.5" text-anchor="middle" fill="#727B87">0</text>
+<line x1="128.8" y1="1035" x2="128.8" y2="1090" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="128.8" y="1106.0" font-size="10.5" text-anchor="middle" fill="#727B87">2</text>
+<line x1="205.6" y1="1035" x2="205.6" y2="1090" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="205.6" y="1106.0" font-size="10.5" text-anchor="middle" fill="#727B87">4</text>
+<line x1="282.4" y1="1035" x2="282.4" y2="1090" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="282.4" y="1106.0" font-size="10.5" text-anchor="middle" fill="#727B87">6</text>
+<line x1="359.2" y1="1035" x2="359.2" y2="1090" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="359.2" y="1106.0" font-size="10.5" text-anchor="middle" fill="#727B87">8</text>
+<text x="205.6" y="1126.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">MiB</text>
+<rect x="52.0" y="1039" width="244.4" height="22" rx="3.5" fill="#3B7DF0"/>
+<text x="303.4" y="1054.0" font-size="12" font-weight="700" fill="#3B7DF0">6.36</text>
+<rect x="406.5" y="1042.0" width="43.5" height="16" rx="8" fill="#3B7DF0" fill-opacity="0.14"/>
+<text x="428.2" y="1053.8" font-size="10.5" font-weight="700" text-anchor="middle" fill="#3B7DF0">0.95×</text>
+<rect x="52.0" y="1064" width="256.4" height="22" rx="3.5" fill="#8B949E"/>
+<text x="315.4" y="1079.0" font-size="12" font-weight="700" fill="#727B87">6.68</text>
+<text x="32" y="1170.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Badge: zhttpd relative to nginx 1.30.6 (×). Thin line under a bar: min to max of the 5 repetitions.</text>
+</svg>
