@@ -176,3 +176,15 @@ pub fn loadObserved(gpa: std.mem.Allocator, file: []const u8, root: []const u8, 
     if (b.cfg.listens.len == 0) return b.fail(.{ .name = "", .args = &.{}, .file = file, .line = 0 }, "no OpenLiteSpeed listeners configured", .{});
     return b.cfg;
 }
+
+const adapter_fixtures = "tests/fixtures/adapters";
+
+test "OpenLiteSpeed accepts a supported server and names an unsupported setting" {
+    var d: http.diag.Diag = .{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    const cfg = try load(std.testing.allocator, adapter_fixtures ++ "/supported-litespeed.conf", adapter_fixtures, &d);
+    destroy(std.testing.allocator, cfg);
+    try std.testing.expectEqual(0, d.count(.emerg));
+    try std.testing.expectError(error.ConfigFailed, load(std.testing.allocator, adapter_fixtures ++ "/unsupported-litespeed.conf", adapter_fixtures, &d));
+    try std.testing.expect(d.has("unsupported OpenLiteSpeed server setting maxConnections in " ++ adapter_fixtures ++ "/unsupported-litespeed.conf:1"));
+}
