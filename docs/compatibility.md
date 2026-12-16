@@ -9,6 +9,13 @@ Apache, OpenLiteSpeed and Caddy reject unsupported directives. nginx keeps its
 historical warning mode; `--strict` turns unknown or ignored nginx directives
 into errors.
 
+The unit tests in `src/apache.zig`, `src/caddy.zig` and `src/litespeed.zig`
+(`mise run test`) load one supported configuration per adapter and check that
+an unsupported directive fails the load with a diagnostic naming the
+directive, file and line (fixtures in `tests/fixtures/adapters`). There is no
+switch: rejection is always on for these three adapters. `tests/config_e2e.py`
+still covers serving through each adapter end to end.
+
 ## nginx
 
 Supported coverage includes the existing routing, static files, proxy, access

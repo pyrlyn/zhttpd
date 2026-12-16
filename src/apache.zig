@@ -333,3 +333,10 @@ test "Apache DocumentRoot <Directory> rules win over / in any order" {
     const access = cfg.servers[0].conf.access;
     try std.testing.expect(access.len == 2 and access[0].allow and !access[1].allow);
 }
+
+test "Apache names an unsupported directive" {
+    var d: http.diag.Diag = .{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    try std.testing.expectError(error.ConfigFailed, loadString(std.testing.allocator, "Listen 127.0.0.1:8080\nDocumentRoot /srv/www\nRewriteRule ^ /index.html\n", .{ .server_root = "/srv" }, &d));
+    try std.testing.expect(d.has("unsupported Apache directive RewriteRule"));
+}

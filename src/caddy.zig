@@ -165,3 +165,15 @@ fn body(b: *B, s: *C.Server, loc: ?*C.Location, nodes: []Node) Error!void {
         }
     }
 }
+
+const adapter_fixtures = "tests/fixtures/adapters";
+
+test "Caddy accepts a supported site and names an unsupported directive" {
+    var d: http.diag.Diag = .{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    const cfg = try load(std.testing.allocator, adapter_fixtures ++ "/supported.Caddyfile", adapter_fixtures, &d);
+    destroy(std.testing.allocator, cfg);
+    try std.testing.expectEqual(0, d.count(.emerg));
+    try std.testing.expectError(error.ConfigFailed, load(std.testing.allocator, adapter_fixtures ++ "/unsupported.Caddyfile", adapter_fixtures, &d));
+    try std.testing.expect(d.has("unsupported Caddy directive rewrite in " ++ adapter_fixtures ++ "/unsupported.Caddyfile:3"));
+}
