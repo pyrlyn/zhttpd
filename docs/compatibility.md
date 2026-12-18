@@ -1,3 +1,10 @@
+---
+title: Configuration adapters
+tags:
+  - zhttpd
+  - reference
+---
+
 # Configuration adapters
 
 [Documentation index](../README.md#documentation)
@@ -105,7 +112,7 @@ every mode through `[acme]` in TOML, including a Caddyfile and its imports.
 
 Logging: site `log` with `output stdout|stderr|file PATH` and `format json`.
 Entries use the **zhttpd JSON schema** described in
-[configuration.md](configuration.md#logging), not Caddy's full structure.
+[[configuration#Logging|configuration.md]], not Caddy's full structure.
 Rotation parameters, filters, log_append, console formats and network writers
 are rejected.
 
@@ -136,7 +143,7 @@ hosts. One virtual host can use several certificates; an exact name takes
 priority over a wildcard. Each record has its own DNS provider, `dns_env_file`
 and renewal schedule. Every alias must be covered by one of the assigned
 certificates. Other virtual hosts keep their own certificates. Examples and
-priority rules are in [ACME configuration](configuration.md#automatic-lets-encrypt).
+priority rules are in [[configuration#Automatic Let's Encrypt|ACME configuration]].
 
 ### ACME and reload
 
@@ -146,7 +153,7 @@ the master. Update the TOML and the native virtual hosts together. Until new
 certificates have been issued, the previous configuration stays in service; a
 failure keeps it in full. Removed records leave SNI and renewal, but their
 files remain in the cache. Application order, repeated reloads and HTTP-01
-limits are in [the configuration guide](configuration.md#adding-and-removing-certificates-with-reload).
+limits are in [[configuration#Adding and removing certificates with reload|the configuration guide]].
 
 ### Automatic application of changes
 
@@ -155,14 +162,14 @@ config, nginx/Apache includes, OpenLiteSpeed configFile and Caddy imports
 trigger a safe reload. Adding or removing glob matches is also watched. Starting
 directly from a native file is supported. A failure keeps the working
 configuration; fixing the configuration file starts the next attempt.
-See [watch settings](configuration.md#automatic-reload).
+See [[configuration#Automatic reload|watch settings]].
 
 Manual TLS certificates/keys, password files, every ACME SNI pair and
 `dns_env_file` belong to the same watch list. A new pair is validated before
 workers are switched; a failure keeps the working HTTPS. A change to a DNS env
 file starts a check of only the related certificates and leaves the schedules
 of the other records alone.
-See [TLS and credential rotation](configuration.md#certificates-keys-and-dns-credentials).
+See [[configuration#Certificates, keys and DNS credentials|TLS and credential rotation]].
 
 ### Passwords for encrypted PEM keys
 
@@ -172,7 +179,7 @@ with `ssl_password_file` in `http`/`server`, including a direct native file.
 Apache, OpenLiteSpeed and Caddy use the TOML wrapper. The file may contain
 several passwords for different SNI keys, one per line. Changing it triggers a
 safe reload; a wrong password keeps working HTTPS.
-See [format, priority and rotation](configuration.md#encrypted-private-pem-keys).
+See [[configuration#Encrypted private PEM keys|format, priority and rotation]].
 
 Per-key files for manual SNI keys are set with `[[tls.certificates]]`
 (`key`, `password_file`); for Let's Encrypt, with `password_file` inside
@@ -200,4 +207,4 @@ reissuance. Source files of the selected record are removed after the
 configuration is activated successfully; reload errors, files that changed,
 and active manual TLS references defer cleanup. Migration and recovery of an
 interrupted cleanup are the same in all five modes.
-See [encryption settings](configuration.md#automatic-encryption-of-lets-encrypt-keys).
+See [[configuration#Automatic encryption of Let's Encrypt keys|encryption settings]].

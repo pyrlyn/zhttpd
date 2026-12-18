@@ -1,3 +1,10 @@
+---
+title: "Raft: configuration, membership and metrics"
+tags:
+  - zhttpd
+  - reference
+---
+
 # Raft: configuration, membership and metrics
 
 [Documentation index](../README.md#documentation)

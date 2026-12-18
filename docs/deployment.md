@@ -1,3 +1,10 @@
+---
+title: Deployment
+tags:
+  - zhttpd
+  - guide
+---
+
 # Deployment
 
 [Documentation index](../README.md#documentation)
@@ -57,14 +64,14 @@ it. The host-side port mapping above restricts access to local clients.
 The bundled config writes logs into the container filesystem. Mount a writable
 volume at `/var/lib/zhttpd/logs` when those logs must survive container removal.
 For HTTPS, terminate TLS at an external proxy or build and configure a separate
-[TLS-enabled zhttpd binary](getting-started.md#build-with-tls).
+[[getting-started#Build with TLS|TLS-enabled zhttpd binary]].
 
 ## Native process supervision
 
 Run zhttpd in the foreground under your service manager. Supply absolute config
 and prefix paths, create writable log/PID directories, and run as the intended
 OS account: the nginx `user` directive does not switch users in this version.
-Use the [signal commands](getting-started.md#process-lifecycle) for reload,
+Use the [[getting-started#Process lifecycle|signal commands]] for reload,
 log reopening, and shutdown.
 
 ## Repository image publishing convention

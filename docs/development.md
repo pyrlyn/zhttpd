@@ -1,3 +1,10 @@
+---
+title: Development
+tags:
+  - zhttpd
+  - guide
+---
+
 # Development
 
 [Documentation index](../README.md#documentation)
@@ -232,7 +239,7 @@ insufficient throughput.
 ## nginx comparison smoke checks
 
 Build the TLS binary and comparison nginx using the
-[TLS instructions](getting-started.md#build-with-tls), then:
+[[getting-started#Build with TLS|TLS instructions]], then:
 
 ```bash
 mise run deps:certs

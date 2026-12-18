@@ -1,3 +1,10 @@
+---
+title: oha cross-check (macOS, AC power)
+tags:
+  - zhttpd
+  - research
+---
+
 # oha cross-check (macOS, AC power)
 
 The published native macOS numbers in [README.md](README.md) were measured with

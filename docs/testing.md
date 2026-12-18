@@ -1,3 +1,10 @@
+---
+title: Tests
+tags:
+  - zhttpd
+  - guide
+---
+
 # Tests
 
 [Documentation index](../README.md#documentation)
@@ -29,7 +36,7 @@ zig build test-raft-e2e
 ```
 
 `mise run test:raft` runs the Go race tests and `test-raft-e2e`. Selecting an
-E2E subset and ACME/watcher details are in [Development](development.md).
+E2E subset and ACME/watcher details are in [[development|Development]].
 
 The E2E suite starts actual binaries and tests HTTP/1.1 fallback, h2 and aioquic
 HTTP/3 clients, multiplexing, cancellation, malformed requests, static/HEAD,

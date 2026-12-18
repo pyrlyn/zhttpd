@@ -1,8 +1,15 @@
+---
+title: Combined HTTP/2 + HTTP/3 target check — 2026-11-13
+tags:
+  - zhttpd
+  - research
+---
+
 # Combined HTTP/2 + HTTP/3 target check — 2026-11-13
 
 This report measures main `56ec652`, which contains both:
-- pyrlyn/zhttpd#6: HTTP/2 userspace TLS record sealing ([H2-TLS-TX.md](H2-TLS-TX.md)).
-- pyrlyn/zhttpd#5: HTTP/3 over the native zquic transport ([ZQUIC-H3.md](ZQUIC-H3.md)).
+- pyrlyn/zhttpd#6: HTTP/2 userspace TLS record sealing ([[H2-TLS-TX|H2-TLS-TX.md]]).
+- pyrlyn/zhttpd#5: HTTP/3 over the native zquic transport ([[ZQUIC-H3|ZQUIC-H3.md]]).
 
 Each PR was measured on its own before; this is the first measurement with both in one binary.
 
@@ -41,7 +48,7 @@ The QUIC session reran the suites on `875f411` in Debug and ReleaseFast. PR #5's
 
 ## Method
 
-Same as [H2-TLS-TX.md](H2-TLS-TX.md):
+Same as [[H2-TLS-TX|H2-TLS-TX.md]]:
 
 - **Machine:** Lima VM `zhttpd-bench`, kernel 6.8.0-149.
 - **Toolchain:** Zig 0.17.1, OpenSSL 3.5.9, nghttp2 1.71.0, nginx 1.30.6, completion-draining oha 1.16.0.

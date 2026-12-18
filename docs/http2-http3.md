@@ -1,3 +1,10 @@
+---
+title: HTTP/2 and HTTP/3
+tags:
+  - zhttpd
+  - guide
+---
+
 # HTTP/2 and HTTP/3
 
 [Documentation index](../README.md#documentation)

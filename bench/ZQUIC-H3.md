@@ -1,3 +1,10 @@
+---
+title: HTTP/3 on the zquic transport — 2026-11-13
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTP/3 on the zquic transport — 2026-11-13
 
 This report compares runtime `de3180b` (branch `quic-zig-quic-transport`) with

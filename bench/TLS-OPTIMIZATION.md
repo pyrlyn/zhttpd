@@ -1,3 +1,10 @@
+---
+title: HTTPS/TLS optimization — 2026-11-12
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTPS/TLS optimization — 2026-11-12
 
 The **1.5x nginx throughput without worse p99** target **passes all five HTTPS

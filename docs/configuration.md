@@ -1,3 +1,10 @@
+---
+title: zhttpd configuration
+tags:
+  - zhttpd
+  - reference
+---
+
 # zhttpd configuration
 
 [Documentation index](../README.md#documentation)
@@ -598,7 +605,7 @@ an earlier form of the shared path; `[logging].error` is stronger.
 JSON is a stable zhttpd schema: `time`, `remote_addr`, `method`, `uri`,
 `protocol`, `status` (number), `bytes` (number), `duration` (seconds). Errors
 use zhttpd's shared text format. Details of imported logs are in
-[compatibility](compatibility.md).
+[[compatibility]].
 
 ## Automatic Let's Encrypt
 
@@ -947,13 +954,13 @@ The optional `[load_balancer]` table enables the independent module that
 exchanges worker metrics through a shared directory, selects a less loaded
 instance, and issues one-hop HTTP 307 redirects. It is available in every
 TOML compatibility mode. The full schema, a two-node example and the limits
-are in [load-aware balancing](load-balancing.md).
+are in [[load-balancing|load-aware balancing]].
 
 To synchronize through Raft, set `publish_backend` (the local inbox)
-separately from `backend` (the committed view). The [Raft module](raft.md)
+separately from `backend` (the committed view). The [[raft|Raft module]]
 replicates metrics, configuration documents and cluster membership.
 
 ## Native HTTP application policies
 
-See [Native HTTP applications and server policies](http-application.md) for method routes,
+See [[http-application|Native HTTP applications and server policies]] for method routes,
 JWT, CORS, rate limiting, gzip, JSON errors, health checks and the embeddable Zig API.
