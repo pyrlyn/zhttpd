@@ -110,6 +110,7 @@ fn server(b: *B, s: *C.Server, nodes: []Node, inherited: []Node, secure: *bool) 
         b.cfg.log_formats = try support.append(b.a, *C.LogFormat, b.cfg.log_formats, f);
     };
     var own_logs = false;
+    const keepalive_inherited = s.conf.keepalive_timeout_ms;
     for (nodes) |n| {
         if (eq(n.name, "LogFormat")) continue;
         if (eq(n.name, "CustomLog") or eq(n.name, "TransferLog")) {
@@ -198,6 +199,15 @@ fn server(b: *B, s: *C.Server, nodes: []Node, inherited: []Node, secure: *bool) 
             try b.arity(n, 2, 2);
         } else try local(b, s.conf, n);
     }
+    // KeepAlive and KeepAliveTimeout are separate settings in Apache: Off wins
+    // wherever it is written, and On keeps a timeout set before it.
+    var keepalive: ?bool = null;
+    var keepalive_timeout: ?u32 = null;
+    for (nodes) |n| if (n.children == null) {
+        if (eq(n.name, "KeepAlive")) keepalive = try b.flag(n, n.args[0]);
+        if (eq(n.name, "KeepAliveTimeout")) keepalive_timeout = try b.number(n, n.args[0]) * 1000; // range checked above
+    };
+    if (!(keepalive orelse (keepalive_inherited != 0))) s.conf.keepalive_timeout_ms = 0 else if (keepalive_timeout) |ms| s.conf.keepalive_timeout_ms = ms;
     // A location starts as a copy of the server settings, so routes and
     // <Location> sections are created last, whatever their place in the file.
     // Apache merges <Directory> sections from the shortest path to the longest,
@@ -332,6 +342,29 @@ test "Apache DocumentRoot <Directory> rules win over / in any order" {
     defer destroy(std.testing.allocator, cfg);
     const access = cfg.servers[0].conf.access;
     try std.testing.expect(access.len == 2 and access[0].allow and !access[1].allow);
+}
+
+test "Apache KeepAlive and KeepAliveTimeout do not depend on their order" {
+    var d: http.diag.Diag = .{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    const cases = [_]struct { []const u8, u32 }{
+        .{ "KeepAlive Off\nKeepAliveTimeout 5\n", 0 },
+        .{ "KeepAliveTimeout 5\nKeepAlive Off\n", 0 },
+        .{ "KeepAliveTimeout 15\nKeepAlive On\n", 15000 },
+        .{ "KeepAlive On\nKeepAliveTimeout 15\n", 15000 },
+        .{ "KeepAlive On\n", 5000 },
+    };
+    for (cases) |case| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ "Listen 127.0.0.1:8080\n", case[0] });
+        defer std.testing.allocator.free(text);
+        const cfg = try loadString(std.testing.allocator, text, .{ .server_root = "/srv" }, &d);
+        defer destroy(std.testing.allocator, cfg);
+        try std.testing.expectEqual(case[1], cfg.servers[0].conf.keepalive_timeout_ms);
+    }
+    // a virtual host inherits Off; its own timeout does not turn keep-alive on
+    const cfg = try loadString(std.testing.allocator, "Listen 127.0.0.1:8080\nKeepAlive Off\n<VirtualHost *:8080>\nKeepAliveTimeout 5\n</VirtualHost>\n", .{ .server_root = "/srv" }, &d);
+    defer destroy(std.testing.allocator, cfg);
+    try std.testing.expectEqual(0, cfg.servers[1].conf.keepalive_timeout_ms);
 }
 
 test "Apache names an unsupported directive" {
