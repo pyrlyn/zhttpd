@@ -657,6 +657,12 @@ pub const Conn = struct {
         conn.afterHandler();
     }
 
+    /// The client waits for `100 Continue` and the handler does not want the
+    /// body: the final status is sent instead and the connection is closed.
+    pub fn skipsExpectedBody(conn: *const Conn) bool {
+        return conn.body_mode != .none and conn.req.expect_continue and conn.body_pos == conn.rlen and !conn.body_store;
+    }
+
     /// The handler queued a response or a proxy action; decide about the body.
     pub fn afterHandler(conn: *Conn) void {
         if (conn.state == .websocket) return;
@@ -958,6 +964,28 @@ test "TLS file staging is optional and returns to a bounded worker cache" {
     w.gpa = limited.allocator();
     cn.prepareFileBuffer(1024 * 1024);
     try std.testing.expect(cn.file_buf == null); // existing wbuf is the fallback
+}
+
+test "a response sent instead of 100 Continue does not promise keep-alive" {
+    const t = std.testing;
+    var req: Request = .{};
+    req.keep_alive = true;
+    req.expect_continue = true;
+    var lc: config.LocConf = undefined;
+    lc.keepalive_timeout_ms = 75_000;
+    lc.keepalive_requests = 1000;
+    var ctx: vars.Ctx = undefined;
+    ctx.conf = &lc;
+    var w: Worker = undefined;
+    w.stopping = false;
+    var cn: Conn = .{ .w = &w, .req = &req, .ctx = &ctx, .body_mode = .length, .body_pos = 80, .rlen = 80 };
+    try t.expect(cn.skipsExpectedBody());
+    try t.expect(!handler.decideKeepAlive(&cn));
+    cn.rlen = 85; // body bytes came with the head: they are read and discarded
+    try t.expect(handler.decideKeepAlive(&cn));
+    cn.rlen = 80;
+    cn.body_store = true; // the handler reads the body after 100 Continue
+    try t.expect(handler.decideKeepAlive(&cn));
 }
 
 test "request storage is detached on idle and initialized again on reuse" {

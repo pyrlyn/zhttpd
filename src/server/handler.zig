@@ -754,7 +754,7 @@ pub const HeadOpts = struct {
 /// Decide keep-alive for this response.
 pub fn decideKeepAlive(conn: *Conn) bool {
     const lc = conn.ctx.conf;
-    return conn.req.keep_alive and !conn.close_after and !conn.w.stopping and
+    return conn.req.keep_alive and !conn.close_after and !conn.skipsExpectedBody() and !conn.w.stopping and
         lc.keepalive_timeout_ms > 0 and conn.requests < lc.keepalive_requests;
 }
 
