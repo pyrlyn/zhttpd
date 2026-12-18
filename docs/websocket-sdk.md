@@ -1,3 +1,10 @@
+---
+title: WebSocket server SDK
+tags:
+  - zhttpd
+  - reference
+---
+
 # WebSocket server SDK
 
 [Documentation index](../README.md#documentation)

@@ -48,3 +48,7 @@ deps/http-install/
 # ACME account keys and certificates (default and example stores)
 .acme/
 .acme-*/
+
+# Obsidian per-user state (.obsidian/app.json is tracked)
+.obsidian/workspace*.json
+.obsidian/cache

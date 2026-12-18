@@ -1,3 +1,10 @@
+---
+title: HTTP error pages
+tags:
+  - zhttpd
+  - reference
+---
+
 # HTTP error pages
 
 [Documentation index](../README.md#documentation)

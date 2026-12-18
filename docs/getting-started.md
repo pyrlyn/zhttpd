@@ -1,3 +1,10 @@
+---
+title: Getting started
+tags:
+  - zhttpd
+  - guide
+---
+
 # Getting started
 
 [Documentation index](../README.md#documentation)
@@ -44,7 +51,7 @@ mise exec -- zig build -Doptimize=ReleaseFast -Dtls=true -Dhttp=true \
 The prefixes must contain headers in `include/` and static libraries in `lib/`.
 `mise run deps:nginx` builds the optional reference nginx. `mise run deps:certs`
 generates self-signed local certificates in the ignored `bench/certs/` directory.
-See [HTTP/2 and HTTP/3](http2-http3.md) for listener configuration,
+See [[http2-http3|HTTP/2 and HTTP/3]] for listener configuration,
 ALPN, UDP reachability, and current protocol limitations.
 
 For the optional AWS-LC backend (C compiler, CMake, Ninja and git required):
@@ -57,8 +64,8 @@ mise run build:aws-lc
 The script pins AWS-LC 5.14.0 and applies a versioned Linux Apple CPU-detection
 patch; other tracked dependency edits are rejected. OpenSSL stays the default;
 switch back by omitting `-Dtls-backend` and selecting its library prefix.
-See [backend validation](development.md) and the measured scope and limits in
-the [HTTPS/TLS report](../bench/TLS-OPTIMIZATION.md).
+See [[development|backend validation]] and the measured scope and limits in
+the [[TLS-OPTIMIZATION|HTTPS/TLS report]].
 
 ## Command-line reference
 
@@ -79,8 +86,8 @@ the [HTTPS/TLS report](../bench/TLS-OPTIMIZATION.md).
 | `-g DIRECTIVES` | Apply global overrides for workers and PID; daemon/master-process flags are accepted but do not change process mode |
 
 TOML uses explicit module and compatibility settings; see
-[native configuration](configuration.md). For direct nginx files, read the
-[compatibility notes](nginx-configuration.md#compatibility). `-t` does not prove
+[[configuration|native configuration]]. For direct nginx files, read the
+[[nginx-configuration#Compatibility|compatibility notes]]. `-t` does not prove
 that a port can be bound or that a document root or upstream is reachable.
 
 ## Process lifecycle

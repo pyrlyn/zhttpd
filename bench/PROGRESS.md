@@ -1,10 +1,17 @@
+---
+title: zhttpd bench progress
+tags:
+  - zhttpd
+  - research
+---
+
 # zhttpd bench progress
 
 This note records the 2026-11-10 HTTP/1.1 comparison campaign. The local scratch
 tree used at the time was later published as https://github.com/pyrlyn/zhttpd.
 HTTP/2, HTTP/3 and the Apache, OpenLiteSpeed and Caddy configuration adapters
 were out of scope for that campaign; they are part of the current tree. Later
-measurements are in [H2-H3-OPTIMIZATION.md](H2-H3-OPTIMIZATION.md) and related
+measurements are in [[H2-H3-OPTIMIZATION|H2-H3-OPTIMIZATION.md]] and related
 reports.
 
 Updated: 2026-11-10 11:22 Europe/Kiev (EET, UTC+2).

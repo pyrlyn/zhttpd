@@ -1,3 +1,10 @@
+---
+title: HTTP/3 and large-response optimization — 2026-11-12
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTP/3 and large-response optimization — 2026-11-12
 
 The **suite-wide target is not achieved**. For 1 MiB HTTP/3 responses the

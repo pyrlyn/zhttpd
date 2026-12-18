@@ -1,3 +1,10 @@
+---
+title: Multiplexed response memory and throughput — 2026-11-12
+tags:
+  - zhttpd
+  - research
+---
+
 # Multiplexed response memory and throughput — 2026-11-12
 
 This follow-up compares runtime `de0d0de` with main `f146b20`. The measured

@@ -414,7 +414,7 @@ fn staticFile(conn: *Conn) void {
         },
         .other => |m| {
             if (m.kind == .dir) {
-                const loc = std.fmt.allocPrint(a, "{s}/{s}{s}", .{ uri, if (ctx.args.len > 0) "?" else "", ctx.args }) catch return finalize(conn, 500);
+                const loc = dirRedirect(a, uri, ctx.args) catch return finalize(conn, 500);
                 return sendRedirect(conn, 301, loc);
             }
             return finalize(conn, 404);
@@ -627,6 +627,22 @@ fn autoindexBody(a: std.mem.Allocator, out: *std.ArrayList(u8), dir: []const u8,
     try out.appendSlice(a, "</pre><hr></body>\r\n</html>\r\n");
 }
 
+/// Redirect target for a directory requested without its trailing slash.
+/// `uri` is decoded, so `%`, `?` and `#` in a name are escaped again.
+fn dirRedirect(a: std.mem.Allocator, uri: []const u8, args: []const u8) ![]const u8 {
+    const path = try proxy.escapedConcat(a, "", uri);
+    return std.fmt.allocPrint(a, "{s}/{s}{s}", .{ path, if (args.len > 0) "?" else "", args });
+}
+
+test "directory redirect escapes the decoded path" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("/plain/", try dirRedirect(a, "/plain", ""));
+    try std.testing.expectEqualStrings("/50%25/?x=1", try dirRedirect(a, "/50%", "x=1"));
+    try std.testing.expectEqualStrings("/a%3Fb%23c/", try dirRedirect(a, "/a?b#c", ""));
+}
+
 test "autoindex escapes file names and the request path" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -738,7 +754,7 @@ pub const HeadOpts = struct {
 /// Decide keep-alive for this response.
 pub fn decideKeepAlive(conn: *Conn) bool {
     const lc = conn.ctx.conf;
-    return conn.req.keep_alive and !conn.close_after and !conn.w.stopping and
+    return conn.req.keep_alive and !conn.close_after and !conn.skipsExpectedBody() and !conn.w.stopping and
         lc.keepalive_timeout_ms > 0 and conn.requests < lc.keepalive_requests;
 }
 

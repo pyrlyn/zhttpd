@@ -1,3 +1,10 @@
+---
+title: HTTP/2 userspace TLS record sealing — 2026-11-13
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTP/2 userspace TLS record sealing — 2026-11-13
 
 This report compares branch `perf/h2-userspace-tls-tx`

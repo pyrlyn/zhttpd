@@ -167,6 +167,8 @@ Legacy `-c nginx.conf` remains supported. Details:
 
 ## Documentation
 
+The documentation is an Obsidian vault; its map of content is [docs/Home.md](docs/Home.md).
+
 | Guide | Contents |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Builds, CLI, reload and shutdown |

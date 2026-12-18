@@ -1,3 +1,10 @@
+---
+title: HTTP/3 and large-response throughput follow-up — 2026-11-12
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTP/3 and large-response throughput follow-up — 2026-11-12
 
 Results below apply to the measured runtime commit `e96eb9b`, based on main

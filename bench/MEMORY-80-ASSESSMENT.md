@@ -1,3 +1,10 @@
+---
+title: "80% memory reduction target — not met"
+tags:
+  - zhttpd
+  - research
+---
+
 # 80% memory reduction target — not met
 
 The requested budget is **zhttpd <= 20% of nginx**, for both summed RSS and
@@ -6,7 +13,7 @@ count and existing throughput/p99 regression budgets remain unchanged.
 
 The previous optimization passes its 10% target, but **fails the 80% target in
 all 13 scenarios**. Its accepted measurements remain in
-[MEMORY-OPTIMIZATION.md](MEMORY-OPTIMIZATION.md). Re-evaluation with
+[[MEMORY-OPTIMIZATION|MEMORY-OPTIMIZATION.md]]. Re-evaluation with
 `bench/check-memory.py --memory-ratio .2` is saved in
 [evidence/2026-11-12-memory80](evidence/2026-11-12-memory80).
 
