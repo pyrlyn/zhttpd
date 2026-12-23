@@ -485,7 +485,7 @@ fn serveOpenFile(conn: *Conn, meta: os.Meta, is_head: bool, mapped: ?*filecache.
         .extra = if (range_hdr.len > 0) range_hdr else vary,
     });
     const head = conn.headSlice();
-    if (is_head or size == 0) {
+    if (conn.ctx.status != status or is_head or size == 0) {
         conn.closeFile();
         conn.setOutput(&.{head});
         return;
@@ -921,4 +921,62 @@ test "range parsing" {
     try t.expect(parseRange("items=1-2", 100) == .none);
     try t.expect(parseRange("bytes=+1-5", 100) == .bad);
     try t.expect(parseRange("bytes=1-1_0", 100) == .bad);
+}
+
+test "serveOpenFile does not append file body after writeHead 500 fallback" {
+    const t = std.testing;
+    const Worker = @import("worker.zig").Worker;
+    var w: Worker = undefined;
+    w.gpa = t.allocator;
+    w.request_pool = null;
+    w.request_pool_count = 0;
+    w.wall_sec = 1794295800;
+    w.date_sec = -1;
+    w.modified_sec = null;
+    w.etag_sec = null;
+    w.stopping = false;
+    w.tokens_on = "zhttpd/test";
+    w.file_buffer_cache = null;
+
+    var huge: [17000]u8 = @splat('x');
+    const huge_parts = [_]expr.Part{.{ .lit = &huge }};
+    var hdrs = [_]config.AddHeader{.{ .name = "X-Huge", .value = .{ .parts = &huge_parts, .raw = &huge }, .always = true }};
+    var lc: config.LocConf = .{ .root = .{ .parts = &.{}, .raw = "" }, .index = &.{}, .access_logs = &.{}, .types = &std.StringHashMapUnmanaged([]const u8).empty, .add_headers = &hdrs };
+    var srv: config.Server = .{ .index = 0, .names = &.{}, .primary_name = "", .conf = &lc, .file = "", .line = 0 };
+    var cfg: config.Config = .{ .arena = undefined, .prefix = "", .conf_file = "" };
+    var cn: Conn = .{ .w = &w };
+    const conn_mod = @import("conn.zig");
+    const data = try t.allocator.create(conn_mod.RequestData);
+    defer t.allocator.destroy(data);
+    data.init();
+    cn.data = data;
+    cn.req = &data.req;
+    cn.ctx = &data.ctx;
+    cn.up = &data.up;
+    cn.rbuf = &data.rbuf;
+    cn.wbuf = &data.wbuf;
+    cn.path_buf = &data.path_buf;
+    cn.arena_mem = &data.arena_mem;
+    defer cn.closeFile();
+    cn.req.reset();
+    cn.req.method = .GET;
+    cn.req.version = .http11;
+    cn.fba = .init(cn.arena_mem);
+    cn.ctx.* = .{ .srv = &srv, .conf = &lc, .cfg = &cfg, .req = cn.req, .uri = "/hello.txt" };
+
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "hello.txt", .data = "secret body" });
+    const f = try tmp.dir.openFile(t.io, "hello.txt", .{});
+    cn.file_fd = f.handle;
+    cn.file_borrowed = false;
+    const meta: os.Meta = .{ .kind = .file, .size = 11, .mtime = 1794295800 };
+    serveOpenFile(&cn, meta, false, null);
+
+    try t.expectEqual(@as(u16, 500), cn.ctx.status);
+    try t.expectEqual(@as(c_int, -1), cn.file_fd);
+    try t.expectEqual(@as(u64, 0), cn.file_end);
+    try t.expectEqual(@as(usize, 1), cn.nsegs);
+    try t.expect(std.mem.endsWith(u8, cn.segs[0], "\r\n\r\n"));
+    try t.expect(std.mem.indexOf(u8, cn.segs[0], "secret body") == null);
 }

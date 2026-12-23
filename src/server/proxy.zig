@@ -393,15 +393,16 @@ fn parseResponseHead(conn: *Conn) HeadResult {
             const line = std.mem.trimEnd(u8, raw, "\r");
             if (std.ascii.startsWithIgnoreCase(line, "Status:")) {
                 const value = std.mem.trim(u8, line[7..], " \t");
-                if (value.len < 3) return .bad;
-                status = std.fmt.parseInt(u16, value[0..3], 10) catch return .bad;
+                if (value.len < 3 or (value.len > 3 and value[3] != ' ')) return .bad;
+                status = request.parseDecimal(u16, value[0..3]) orelse return .bad;
                 if (status < 200 or status > 599) return .bad;
             }
         }
         lines = std.mem.splitScalar(u8, head, '\n');
     } else {
-        if (!std.mem.startsWith(u8, sl, "HTTP/1.") or sl.len < 12) return .bad;
-        status = std.fmt.parseInt(u16, sl[9..12], 10) catch return .bad;
+        if (!std.mem.startsWith(u8, sl, "HTTP/1.") or sl.len < 12 or !std.ascii.isDigit(sl[7]) or sl[8] != ' ' or (sl.len > 12 and sl[12] != ' ')) return .bad;
+        status = request.parseDecimal(u16, sl[9..12]) orelse return .bad;
+        if (status < 100 or status > 599) return .bad;
     }
     conn.ctx.upstream_status = status;
 
@@ -426,10 +427,14 @@ fn parseResponseHead(conn: *Conn) HeadResult {
         if (line.len == 0) break;
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse return .bad;
         const name = line[0..colon];
+        if (!request.isHeaderName(name)) return .bad;
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        if (request.hasNulOrCr(value)) return .bad;
         if (up.fcgi and std.ascii.eqlIgnoreCase(name, "status")) continue;
         if (std.ascii.eqlIgnoreCase(name, "content-length")) {
-            length = request.parseDecimal(u64, value) orelse return .bad;
+            const n = request.parseDecimal(u64, value) orelse return .bad;
+            if (length) |old| if (old != n) return .bad;
+            length = n;
             continue;
         }
         if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
@@ -581,4 +586,61 @@ fn escapedConcat(a: std.mem.Allocator, prefix: []const u8, decoded: []const u8) 
         } else try out.append(a, ch);
     }
     return out.items;
+}
+
+test "parseResponseHead rejects conflicting Content-Length, bad status lines, and invalid headers" {
+    const t = std.testing;
+    const Worker = @import("worker.zig").Worker;
+    var w: Worker = undefined;
+    w.gpa = t.allocator;
+    w.request_pool = null;
+    w.request_pool_count = 0;
+    w.wall_sec = 1794295800;
+    w.date_sec = -1;
+    w.stopping = false;
+    w.tokens_on = "zhttpd/test";
+    var lc: config.LocConf = .{ .root = .{ .parts = &.{}, .raw = "" }, .index = &.{}, .access_logs = &.{}, .types = &std.StringHashMapUnmanaged([]const u8).empty };
+    var srv: config.Server = .{ .index = 0, .names = &.{}, .primary_name = "", .conf = &lc, .file = "", .line = 0 };
+    var cfg: config.Config = .{ .arena = undefined, .prefix = "", .conf_file = "" };
+    var cn: Conn = .{ .w = &w };
+    const data = try t.allocator.create(conn_mod.RequestData);
+    defer t.allocator.destroy(data);
+    data.init();
+    cn.data = data;
+    cn.req = &data.req;
+    cn.ctx = &data.ctx;
+    cn.up = &data.up;
+    cn.rbuf = &data.rbuf;
+    cn.wbuf = &data.wbuf;
+    cn.path_buf = &data.path_buf;
+    cn.arena_mem = &data.arena_mem;
+
+    const run = struct {
+        fn f(conn: *Conn, s: *config.Server, c_cfg: *const config.Config, fcgi: bool, raw: []const u8) HeadResult {
+            conn.req.reset();
+            conn.req.method = .GET;
+            conn.req.version = .http11;
+            conn.fba = .init(conn.arena_mem);
+            conn.ctx.* = .{ .srv = s, .conf = s.conf, .cfg = c_cfg, .req = conn.req };
+            conn.up.* = .{ .fcgi = fcgi, .rlen = raw.len };
+            @memcpy(conn.wbuf[0..raw.len], raw);
+            return parseResponseHead(conn);
+        }
+    }.f;
+
+    const bad_http = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nX-Test: a\rX-Evil: 1\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-Test: a\x00b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n: val\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nBad Name: val\r\n\r\n",
+        "HTTP/1.1 +20 OK\r\n\r\n",
+        "HTTP/1.1 2_0 OK\r\n\r\n",
+        "HTTP/1.1 999 OK\r\n\r\n",
+        "HTTP/1.x 200 OK\r\n\r\n",
+        "HTTP/1.10200 OK\r\n\r\n",
+    };
+    for (bad_http) |raw| try t.expectEqual(HeadResult.bad, run(&cn, &srv, &cfg, false, raw));
+    try t.expectEqual(HeadResult.bad, run(&cn, &srv, &cfg, true, "Status: 2_0 OK\r\n\r\n"));
+    try t.expectEqual(HeadResult.ok, run(&cn, &srv, &cfg, false, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"));
 }
