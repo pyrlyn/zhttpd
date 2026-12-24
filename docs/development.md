@@ -75,9 +75,15 @@ handshakes from resumption and does not claim complete nginx TLS compatibility.
 
 ## GitHub Actions CI
 
-`.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual
-workflow dispatch. It uses the versions in `mise.toml` and the locked Python
-E2E dependencies.
+`.github/workflows/ci.yml` runs on pushes to `main`, once per pull request (when
+it is opened, reopened or marked ready for review, never for a draft) and by
+hand. Later pushes to a pull request start nothing: comment `/ci` or `run ci` on
+it to run CI for the last commit. CI uses the versions in `mise.toml` and the
+locked Python E2E dependencies.
+
+The benchmark chart check (`benchmark-charts.yml`) runs first, then the Linux
+jobs, then macOS and SonarQube Cloud (`sonar.yml`). A failed job stops the rest
+of the run.
 
 - Linux and macOS build the release server and Raft companion, run Zig unit
   tests, Go race/mTLS tests, and real load-balancer/Raft cluster E2E tests.
@@ -90,7 +96,6 @@ E2E dependencies.
   CA/DNS servers. Every shard is required; HTTP-01/DNS-01 and manual/automatic
   reload scenarios remain intact. The `core` group also builds the release server
   and runs TLS/HTTP unit tests.
-  `fail-fast: false` lets all groups report failures.
 
 The ACME/DNS and Raft checks use local fixtures and require no production
 credentials. Mise toolchains, compiled protocol dependencies, Zig's local/global
@@ -99,8 +104,10 @@ OS, architecture, native/protocol builds and pinned dependency versions. A new
 commit restores the previous compatible compilation cache; compilers validate
 source changes before reuse. Unit tests always execute (including Go's
 `-race -count=1`); cached test results never replace a check. Job timeouts and
-per-ref cancellation prevent obsolete runs from piling up. Manual and automatic runs use separate concurrency groups so manual checks
-do not cancel push/PR checks. The workflow token has read-only repository access.
+cancellation prevent obsolete runs from piling up: a manual run on the branch of
+a pull request replaces its earlier run, and a push to `main` replaces the
+earlier push run. The workflow token can only read the repository; jobs may also
+cancel their own run, and `manual result` may write a commit status.
 
 ## Full protocol and module checks
 

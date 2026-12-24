@@ -2,29 +2,14 @@ name: Benchmark charts
 
 # Regenerates the benchmark SVG charts with pyrlyn-charts (https://github.com/pyrlyn/benchcharts) from
 # the committed data and fails if they differ from the committed SVGs. Charts are SVG only.
+# ci.yml calls this workflow before its tests.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "docs/benchmarks/**"
-      - "bench/zhttpd_vs_nginx.py"
-      - "bench/macos/**"
-      - ".github/workflows/benchmark-charts.yml"
-  pull_request:
-    paths:
-      - "docs/benchmarks/**"
-      - "bench/zhttpd_vs_nginx.py"
-      - "bench/macos/**"
-      - ".github/workflows/benchmark-charts.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   charts:

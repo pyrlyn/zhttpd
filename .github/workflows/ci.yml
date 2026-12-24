@@ -1,16 +1,24 @@
+# Order: the chart check, then the Linux jobs, then macOS and SonarQube Cloud. A failed job stops the
+# rest. A pull request starts CI once, when it is opened or marked ready for review; drafts and later
+# pushes start nothing. Comment `/ci` or `run ci` on the pull request to run it for the last commit
+# (ci-command.yml). GitHub does not count such a run on the pull request, so `manual-result` copies
+# its result to the commit.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A pull request and the manual runs on its branch share a group, so a new run replaces the old one.
+# Pushes to main have their own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
   cancel-in-progress: true
 
 env:
@@ -20,17 +28,21 @@ env:
   GOMODCACHE: ${{ github.workspace }}/.run/cache/go-mod
 
 jobs:
+  charts:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    uses: ./.github/workflows/benchmark-charts.yml
+
   native:
-    name: Build, unit and Raft (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Build, unit and Raft (ubuntu-24.04)
+    needs: charts
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
+    permissions: &stop-permissions
+      contents: read
+      actions: write # stop the run when this job fails
     env:
       MISE_ENABLE_TOOLS: zig,go,python
-    steps:
+    steps: &native-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -65,13 +77,18 @@ jobs:
         run: go -C modules/raft test -race -count=1 ./...
       - name: Load balancing and Raft cluster E2E
         run: zig build test-load-balancer-e2e test-raft-e2e -j2 --summary all
+      - &stop-run
+        if: failure()
+        uses: pyrlyn/ci/.github/actions/stop-run@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
 
   protocols:
     name: Protocol E2E (${{ matrix.group }})
+    needs: charts
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    permissions: *stop-permissions
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         group: [core, reload, tls, sni, acme, encryption, rotation, acme_reload, acme_auto]
     steps:
@@ -141,11 +158,14 @@ jobs:
             .zig-cache
             ${{ env.ZIG_GLOBAL_CACHE_DIR }}
           key: ${{ steps.zig-cache.outputs.cache-primary-key }}
+      - *stop-run
 
   aws-lc:
     name: AWS-LC HTTP/1.1 TLS
+    needs: charts
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    permissions: *stop-permissions
     env:
       CC: gcc
       CXX: g++
@@ -185,3 +205,34 @@ jobs:
         run: |
           python3 tests/tls-io.py zig-out/bin/zhttpd
           python3 tests/tls-config.py zig-out/bin/zhttpd
+      - *stop-run
+
+  native-macos:
+    name: Build, unit and Raft (macos-15)
+    needs: [native, protocols, aws-lc]
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions: *stop-permissions
+    env:
+      MISE_ENABLE_TOOLS: zig,go,python
+    steps: *native-steps
+
+  sonar:
+    needs: [native, protocols, aws-lc]
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    uses: ./.github/workflows/sonar.yml
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  manual-result:
+    name: manual result
+    needs: [charts, native, protocols, aws-lc, native-macos, sonar]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-report.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      needs: ${{ toJSON(needs) }}

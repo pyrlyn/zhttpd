@@ -1,21 +1,24 @@
+# ci.yml calls this workflow after the Linux jobs.
 name: SonarQube Cloud
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    secrets:
+      SONAR_TOKEN:
+        description: Not set for pull requests from forks, where the analysis is skipped
+        required: false
 
 permissions:
   contents: read
-
-concurrency:
-  group: sonar-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   sonar:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write # stop the run when this job fails
+      pull-requests: read # find the pull request of a manual run
     env:
       MISE_ENABLE_TOOLS: go
     steps:
@@ -30,8 +33,23 @@ jobs:
           cache_key_prefix: mise-sonar-go
       - name: Raft race tests and coverage
         run: go -C modules/raft test -race -count=1 -coverprofile=coverage.out ./...
+      # A manual run has no pull request event, so the scanner is told which one it analyses.
+      - name: Find the pull request of a manual run
+        id: pull
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+            -f head="$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" \
+            --jq '.[0] // empty | "-Dsonar.pullrequest.key=\(.number) -Dsonar.pullrequest.branch=\(.head.ref) -Dsonar.pullrequest.base=\(.base.ref)"')
+          echo "args=$args" >> "$GITHUB_OUTPUT"
       - name: SonarQube Cloud analysis
         if: github.repository == 'pyrlyn/zhttpd' && github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        with:
+          args: ${{ steps.pull.outputs.args }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      - if: failure()
+        uses: pyrlyn/ci/.github/actions/stop-run@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
