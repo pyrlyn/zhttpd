@@ -1,3 +1,10 @@
+---
+title: HTTP server feature audit
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTP server feature audit
 
 [Documentation index](../README.md#documentation)
@@ -72,7 +79,7 @@ The local TLS run used OpenSSL 3.6.4 from `/opt/homebrew/opt/openssl@3`; nghttp2
 
 ## Interface and limits
 
-See [Native HTTP applications and server policies](http-application.md) for
+See [[http-application|Native HTTP applications and server policies]] for
 TOML settings, wiring Zig callbacks, lifecycle, buffer sizes and the exact
 replay semantics. The new policies are opt-in; the old nginx directives
 auth_basic/auth_request/limit_req/gzip remain unsupported. Idempotency of a

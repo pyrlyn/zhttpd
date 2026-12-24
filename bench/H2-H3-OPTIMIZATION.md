@@ -1,3 +1,10 @@
+---
+title: HTTP/2 and HTTP/3 optimization — 2026-11-11/12
+tags:
+  - zhttpd
+  - research
+---
+
 # HTTP/2 and HTTP/3 optimization — 2026-11-11/12
 
 The **suite-wide target is not achieved**: at least 1.5× nginx throughput with

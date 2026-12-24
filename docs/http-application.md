@@ -1,3 +1,10 @@
+---
+title: Native HTTP applications and server policies
+tags:
+  - zhttpd
+  - reference
+---
+
 # Native HTTP applications and server policies
 
 [Documentation index](../README.md#documentation)

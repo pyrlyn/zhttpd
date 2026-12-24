@@ -414,7 +414,7 @@ fn staticFile(conn: *Conn) void {
         },
         .other => |m| {
             if (m.kind == .dir) {
-                const loc = std.fmt.allocPrint(a, "{s}/{s}{s}", .{ uri, if (ctx.args.len > 0) "?" else "", ctx.args }) catch return finalize(conn, 500);
+                const loc = dirRedirect(a, uri, ctx.args) catch return finalize(conn, 500);
                 return sendRedirect(conn, 301, loc);
             }
             return finalize(conn, 404);
@@ -447,7 +447,7 @@ fn serveOpenFile(conn: *Conn, meta: os.Meta, is_head: bool, mapped: ?*filecache.
         if (notModified(conn, meta, etag)) {
             conn.closeFile();
             ctx.status = 304;
-            writeHead(conn, 304, .{ .last_modified = meta.mtime, .etag = etag, .no_length = true, .extra = vary });
+            _ = writeHead(conn, 304, .{ .last_modified = meta.mtime, .etag = etag, .no_length = true, .extra = vary });
             conn.setOutput(&.{conn.headSlice()});
             return;
         }
@@ -476,7 +476,7 @@ fn serveOpenFile(conn: *Conn, meta: os.Meta, is_head: bool, mapped: ?*filecache.
         out.writer.print("Last-Modified: {s}\r\n", .{conn.w.lastModified(meta.mtime)}) catch return finalize(conn, 500);
         return writeSimple(conn, status, ctype, bytes, out.written());
     }
-    writeHead(conn, status, .{
+    const head_fits = writeHead(conn, status, .{
         .ctype = ctype,
         .length = size,
         .last_modified = meta.mtime,
@@ -485,7 +485,7 @@ fn serveOpenFile(conn: *Conn, meta: os.Meta, is_head: bool, mapped: ?*filecache.
         .extra = if (range_hdr.len > 0) range_hdr else vary,
     });
     const head = conn.headSlice();
-    if (conn.ctx.status != status or is_head or size == 0) {
+    if (!head_fits or is_head or size == 0) {
         conn.closeFile();
         conn.setOutput(&.{head});
         return;
@@ -627,6 +627,22 @@ fn autoindexBody(a: std.mem.Allocator, out: *std.ArrayList(u8), dir: []const u8,
     try out.appendSlice(a, "</pre><hr></body>\r\n</html>\r\n");
 }
 
+/// Redirect target for a directory requested without its trailing slash.
+/// `uri` is decoded, so `%`, `?` and `#` in a name are escaped again.
+fn dirRedirect(a: std.mem.Allocator, uri: []const u8, args: []const u8) ![]const u8 {
+    const path = try proxy.escapedConcat(a, "", uri);
+    return std.fmt.allocPrint(a, "{s}/{s}{s}", .{ path, if (args.len > 0) "?" else "", args });
+}
+
+test "directory redirect escapes the decoded path" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("/plain/", try dirRedirect(a, "/plain", ""));
+    try std.testing.expectEqualStrings("/50%25/?x=1", try dirRedirect(a, "/50%", "x=1"));
+    try std.testing.expectEqualStrings("/a%3Fb%23c/", try dirRedirect(a, "/a?b#c", ""));
+}
+
 test "autoindex escapes file names and the request path" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -738,16 +754,21 @@ pub const HeadOpts = struct {
 /// Decide keep-alive for this response.
 pub fn decideKeepAlive(conn: *Conn) bool {
     const lc = conn.ctx.conf;
-    return conn.req.keep_alive and !conn.close_after and !conn.w.stopping and
+    return conn.req.keep_alive and !conn.close_after and !conn.skipsExpectedBody() and !conn.w.stopping and
         lc.keepalive_timeout_ms > 0 and conn.requests < lc.keepalive_requests;
 }
 
 /// Write status line and headers into conn.wbuf (nginx header order). Sets conn.keep_alive.
-pub fn writeHead(conn: *Conn, status: u16, o: HeadOpts) void {
+/// Returns false when the head did not fit and a bare 500 without a body was
+/// written instead: the caller must not send the body it planned. The status
+/// alone cannot tell, since the planned status may itself be 500.
+pub fn writeHead(conn: *Conn, status: u16, o: HeadOpts) bool {
     conn.keep_alive = decideKeepAlive(conn);
     conn.ctx.status = status;
+    var fits = true;
     var w: std.Io.Writer = .fixed(conn.wbuf);
     writeHeadTo(conn, &w, status, o) catch {
+        fits = false;
         // headers do not fit: fall back to a bare 500
         w = .fixed(conn.wbuf);
         conn.keep_alive = false;
@@ -758,6 +779,7 @@ pub fn writeHead(conn: *Conn, status: u16, o: HeadOpts) void {
     // File bodies are read into wbuf after the head is sent, so the access log
     // ($sent_http_*) needs its own copy.
     conn.ctx.sent_headers = conn.arena().dupe(u8, conn.wbuf[0..w.end]) catch conn.wbuf[0..w.end];
+    return fits;
 }
 
 pub fn writeHeadTo(conn: *Conn, w: *std.Io.Writer, status: u16, o: HeadOpts) !void {
@@ -876,9 +898,9 @@ fn writeSimpleLoc(conn: *Conn, status: u16, ctype: ?[]const u8, original: []cons
         }
     }
     const no_body = status == 204 or status == 304 or (status >= 100 and status < 200);
-    writeHead(conn, status, .{ .ctype = ctype, .length = if (no_body) null else body.len, .location = location, .extra = extras });
+    const head_fits = writeHead(conn, status, .{ .ctype = ctype, .length = if (no_body) null else body.len, .location = location, .extra = extras });
     const head = conn.headSlice();
-    if (conn.ctx.status != status) {
+    if (!head_fits) {
         conn.setOutput(&.{head});
         return;
     }
@@ -924,6 +946,12 @@ test "range parsing" {
 }
 
 test "serveOpenFile does not append file body after writeHead 500 fallback" {
+    try expectNoBodyAfterHeadFallback(0);
+    // an error_page target for 500 plans status 500 itself
+    try expectNoBodyAfterHeadFallback(500);
+}
+
+fn expectNoBodyAfterHeadFallback(error_status: u16) !void {
     const t = std.testing;
     const Worker = @import("worker.zig").Worker;
     var w: Worker = undefined;
@@ -963,6 +991,10 @@ test "serveOpenFile does not append file body after writeHead 500 fallback" {
     cn.req.version = .http11;
     cn.fba = .init(cn.arena_mem);
     cn.ctx.* = .{ .srv = &srv, .conf = &lc, .cfg = &cfg, .req = cn.req, .uri = "/hello.txt" };
+    if (error_status != 0) {
+        cn.ctx.status = error_status;
+        cn.ctx.error_page_done = true;
+    }
 
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

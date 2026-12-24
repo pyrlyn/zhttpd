@@ -1,3 +1,10 @@
+---
+title: Memory comparison with nginx
+tags:
+  - zhttpd
+  - research
+---
+
 # Memory comparison with nginx
 
 The acceptance budget is **at least 10% below nginx** for both the sum of RSS

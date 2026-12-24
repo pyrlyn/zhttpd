@@ -1,3 +1,10 @@
+---
+title: Load-aware balancing
+tags:
+  - zhttpd
+  - reference
+---
+
 # Load-aware balancing
 
 [Documentation index](../README.md#documentation)
@@ -8,7 +15,7 @@ from Zig and is wired into the HTTP runtime through `http.load_balancer` /
 `src/load_balancer.zig`; the POSIX metrics collector and shared-file backend
 live in `src/load_balancer/backend.c`.
 
-For exchange without a shared filesystem, the [Raft companion](raft.md) is
+For exchange without a shared filesystem, the [[raft|Raft companion]] is
 available: it agrees on configuration, membership and metrics through a
 majority. In that mode `publish_backend` points at the local inbox and
 `backend` points at the directory of committed data.

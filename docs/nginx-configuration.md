@@ -1,3 +1,10 @@
+---
+title: nginx configuration
+tags:
+  - zhttpd
+  - reference
+---
+
 # nginx configuration
 
 [Documentation index](../README.md#documentation)
@@ -79,7 +86,7 @@ not by `-t`.
 Only HTTP upstreams are supported; `https://` upstreams are not implemented.
 Upstream error responses are passed through by default. To use local custom
 `error_page` rules for upstream errors, enable `proxy_intercept_errors on` in
-the proxy location. See [error handling](error-pages.md).
+the proxy location. See [[error-pages|error handling]].
 
 ## TLS
 
@@ -97,14 +104,14 @@ ssl_protocols TLSv1.2 TLSv1.3;
 
 The certificate chain and private key must exist and match. Validate with `-t`
 before reloading. Separate TLS virtual hosts can select certificates through
-SNI. [Build instructions](getting-started.md#build-with-tls) explain the OpenSSL
+SNI. [[getting-started#Build with TLS|Build instructions]] explain the OpenSSL
 options.
 
 ## Compatibility
 
 HTTP/1.0 and HTTP/1.1 are always available. HTTP/2 and HTTP/3 require a
-TLS/protocol-enabled build; see [protocol configuration](http2-http3.md).
-For native TOML and the other adapters, see [configuration](configuration.md).
+TLS/protocol-enabled build; see [[http2-http3|protocol configuration]].
+For native TOML and the other adapters, see [[configuration]].
 
 Use `zig-out/bin/zhttpd --directives` for the full table. Configuration support
 has three outcomes:
@@ -123,7 +130,7 @@ Specific limitations matter when reusing an nginx config:
 - Rate limiting and gzip directives are ignored.
 - FastCGI TCP responders are supported. Unix FastCGI and `fastcgi_split_path_info`
   are unsupported and produce 502. uWSGI, SCGI, and gRPC handlers are not
-  implemented. See [adapter coverage](compatibility.md).
+  implemented. See [[compatibility|adapter coverage]].
 - nginx dynamic modules cannot be loaded. `stream` and `mail` blocks are skipped.
 - The request header buffer is fixed at 16 KiB. Request bodies are buffered in
   memory up to `client_max_body_size`; body-buffer and temporary-file tuning

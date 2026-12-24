@@ -577,7 +577,8 @@ fn skipRequestHeader(name: []const u8) bool {
     return false;
 }
 
-fn escapedConcat(a: std.mem.Allocator, prefix: []const u8, decoded: []const u8) ![]const u8 {
+/// `prefix` followed by a decoded path, escaped for a request line or a Location.
+pub fn escapedConcat(a: std.mem.Allocator, prefix: []const u8, decoded: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, prefix);
     for (decoded) |ch| {
