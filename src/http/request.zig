@@ -446,12 +446,18 @@ pub fn normalizePath(raw: []const u8, out: []u8, merge_slashes: bool) ?[]const u
 pub const ChunkedDecoder = struct {
     pub const max_ext: usize = 4096;
     pub const max_trailer: usize = 16 * 1024;
+    /// Framing bytes (size lines, extensions, CRLFs) beyond a small allowance per
+    /// chunk. The per-line bound alone still lets many one-byte chunks carry
+    /// thousands of framing bytes each past the body size limit.
+    pub const max_excess: u64 = 16 * 1024;
 
     state: enum { size, ext, size_lf, data, data_cr, data_lf, trailer_start, trailer, trailer_lf, final_lf, done } = .size,
     remaining: u64 = 0,
     size_digits: u8 = 0,
     ext_bytes: usize = 0,
     trailer_bytes: usize = 0,
+    line_bytes: u64 = 0,
+    excess: u64 = 0,
 
     pub const Result = struct { consumed: usize, produced: usize };
 
@@ -465,6 +471,7 @@ pub const ChunkedDecoder = struct {
             const ch = buf[i];
             switch (d.state) {
                 .size => {
+                    d.line_bytes += 1;
                     if (std.fmt.charToDigit(ch, 16)) |v| {
                         if (d.size_digits >= 15) return error.BadChunk;
                         d.remaining = d.remaining * 16 + v;
@@ -476,16 +483,17 @@ pub const ChunkedDecoder = struct {
                         } else if (ch == '\r') {
                             d.state = .size_lf;
                         } else if (ch == '\n') {
-                            d.afterSizeLine();
+                            try d.afterSizeLine();
                         } else return error.BadChunk;
                     }
                     i += 1;
                 },
                 .ext => {
+                    d.line_bytes += 1;
                     if (ch == '\r') {
                         d.state = .size_lf;
                     } else if (ch == '\n') {
-                        d.afterSizeLine();
+                        try d.afterSizeLine();
                     } else {
                         d.ext_bytes += 1;
                         if (d.ext_bytes > max_ext) return error.BadChunk;
@@ -494,7 +502,8 @@ pub const ChunkedDecoder = struct {
                 },
                 .size_lf => {
                     if (ch != '\n') return error.BadChunk;
-                    d.afterSizeLine();
+                    d.line_bytes += 1;
+                    try d.afterSizeLine();
                     i += 1;
                 },
                 .data => {
@@ -550,14 +559,23 @@ pub const ChunkedDecoder = struct {
         return .{ .consumed = i, .produced = o };
     }
 
-    fn afterSizeLine(d: *ChunkedDecoder) void {
-        d.state = if (d.remaining == 0) .trailer_start else .data;
+    fn afterSizeLine(d: *ChunkedDecoder) Error!void {
+        if (d.remaining == 0) {
+            d.state = .trailer_start;
+            return;
+        }
+        // the size line and the CRLF after the data, less 16 bytes plus twice the
+        // payload, the way Go's net/http measures chunk overhead
+        d.excess = (d.excess +| d.line_bytes +| 2) -| (16 +| (d.remaining *| 2));
+        if (d.excess > max_excess) return error.BadChunk;
+        d.state = .data;
     }
     fn reset(d: *ChunkedDecoder) void {
         d.state = .size;
         d.remaining = 0;
         d.size_digits = 0;
         d.ext_bytes = 0;
+        d.line_bytes = 0;
     }
     pub fn isDone(d: *const ChunkedDecoder) bool {
         return d.state == .done;
@@ -816,4 +834,33 @@ test "chunked decoder bounds extension and trailer size" {
         }
     }
     try t.expect(hit_err);
+}
+
+test "chunked decoder bounds framing overhead across many small chunks" {
+    // each chunk stays under max_ext but carries far more framing than data
+    var d: ChunkedDecoder = .{};
+    var chunk: [3000]u8 = @splat('a');
+    chunk[0] = '1';
+    chunk[1] = ';';
+    @memcpy(chunk[chunk.len - 5 ..], "\r\nX\r\n");
+    var hit_err = false;
+    for (0..20) |_| {
+        var c = chunk;
+        if (d.feed(&c)) |_| {} else |err| {
+            try t.expectEqual(error.BadChunk, err);
+            hit_err = true;
+            break;
+        }
+    }
+    try t.expect(hit_err);
+
+    // ordinary small chunks, with and without a short extension, pass
+    d = .{};
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(t.allocator);
+    for (0..5000) |_| try body.appendSlice(t.allocator, "1;a=b\r\nX\r\n2\r\nYZ\r\n");
+    try body.appendSlice(t.allocator, "0\r\n\r\n");
+    const r = try d.feed(body.items);
+    try t.expect(d.isDone());
+    try t.expectEqual(@as(usize, 15000), r.produced);
 }
