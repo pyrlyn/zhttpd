@@ -52,3 +52,5 @@ deps/http-install/
 # Obsidian per-user state (.obsidian/app.json is tracked)
 .obsidian/workspace*.json
 .obsidian/cache
+
+/modules/raft/coverage.out

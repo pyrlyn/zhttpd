@@ -132,6 +132,7 @@ pub fn parseHead(buf: []const u8, scan_from: usize, req: *Request, path_buf: []u
     // but the authority from the target replaces it (RFC 9112 3.2.2).
     const uri_host = req.host;
     req.host = null;
+    var seen_close = false;
     while (lines.next()) |raw| {
         const line = trimCr(raw);
         if (line.len == 0) break;
@@ -141,18 +142,16 @@ pub fn parseHead(buf: []const u8, scan_from: usize, req: *Request, path_buf: []u
         }
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadRequest;
         const name = line[0..colon];
-        if (name.len == 0) return error.BadRequest;
-        for (name) |ch| if (!tchar_table[ch]) return error.BadRequest;
+        if (!isHeaderName(name)) return error.BadRequest;
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
         if (hasNulOrCr(value)) return error.BadRequest;
         if (req.nheaders == max_headers) return error.HeadersTooLarge;
         req.headers[req.nheaders] = .{ .name = name, .value = value };
         req.nheaders += 1;
-        try interpretHeader(req, name, value);
+        try interpretHeader(req, name, value, &seen_close);
     }
-    if (uri_host) |h| {
-        req.host = h;
-    } else if (req.version == .http11 and req.host == null) return error.BadRequest;
+    if (req.version == .http11 and req.host == null) return error.BadRequest;
+    if (uri_host) |h| req.host = h;
     if (req.chunked and req.content_length != null) {
         // RFC 9112 6.3: chunked wins; nginx rejects the combination as smuggling-prone.
         return error.BadRequest;
@@ -258,8 +257,14 @@ fn isHostSeparator(x: anytype) @TypeOf(x == x) {
     return (x == splat(T, '/')) | (x == splat(T, '\\')) | (x == splat(T, ' '));
 }
 
-fn hasNulOrCr(v: []const u8) bool {
+pub fn hasNulOrCr(v: []const u8) bool {
     return anyByte(v, isNulOrCr);
+}
+
+pub fn isHeaderName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |ch| if (!tchar_table[ch]) return false;
+    return true;
 }
 
 fn isTchar(ch: u8) bool {
@@ -283,7 +288,7 @@ pub fn hexByte(pair: *const [2]u8) ?u8 {
     return hi << 4 | lo;
 }
 
-fn interpretHeader(req: *Request, name: []const u8, value: []const u8) ParseError!void {
+fn interpretHeader(req: *Request, name: []const u8, value: []const u8, seen_close: *bool) ParseError!void {
     switch (name.len) {
         4 => if (std.ascii.eqlIgnoreCase(name, "host")) {
             if (req.host != null) return error.BadRequest;
@@ -298,8 +303,11 @@ fn interpretHeader(req: *Request, name: []const u8, value: []const u8) ParseErro
         10 => if (std.ascii.eqlIgnoreCase(name, "connection")) {
             var it = std.mem.tokenizeAny(u8, value, ", \t");
             while (it.next()) |tok| {
-                if (std.ascii.eqlIgnoreCase(tok, "close")) req.keep_alive = false;
-                if (std.ascii.eqlIgnoreCase(tok, "keep-alive") and req.version == .http10) req.keep_alive = true;
+                if (std.ascii.eqlIgnoreCase(tok, "close")) {
+                    req.keep_alive = false;
+                    seen_close.* = true;
+                }
+                if (std.ascii.eqlIgnoreCase(tok, "keep-alive") and req.version == .http10 and !seen_close.*) req.keep_alive = true;
             }
         },
         14 => if (std.ascii.eqlIgnoreCase(name, "content-length")) {
@@ -357,7 +365,7 @@ fn parseRequestLine(line: []const u8, req: *Request, path_buf: []u8, limits: Lim
         const after = target[std.mem.indexOf(u8, target, "//").? + 2 ..];
         const slash = std.mem.indexOfAny(u8, after, "/?") orelse after.len;
         req.host = after[0..slash];
-        if (anyByte(req.host.?, isHostSeparator)) return error.BadRequest;
+        if (req.host.?.len == 0 or anyByte(req.host.?, isHostSeparator)) return error.BadRequest;
         path_part = if (slash < after.len) after[slash..] else "/";
     } else if (method.len == 7 and std.mem.eql(u8, method, "OPTIONS") and std.mem.eql(u8, target, "*")) {
         req.path = "*";
@@ -436,9 +444,14 @@ pub fn normalizePath(raw: []const u8, out: []u8, merge_slashes: bool) ?[]const u
 /// Incremental decoder for `Transfer-Encoding: chunked` bodies. Decodes in place:
 /// payload bytes are compacted to the front of the buffer passed to `feed`.
 pub const ChunkedDecoder = struct {
+    pub const max_ext: usize = 4096;
+    pub const max_trailer: usize = 16 * 1024;
+
     state: enum { size, ext, size_lf, data, data_cr, data_lf, trailer_start, trailer, trailer_lf, final_lf, done } = .size,
     remaining: u64 = 0,
     size_digits: u8 = 0,
+    ext_bytes: usize = 0,
+    trailer_bytes: usize = 0,
 
     pub const Result = struct { consumed: usize, produced: usize };
 
@@ -469,7 +482,14 @@ pub const ChunkedDecoder = struct {
                     i += 1;
                 },
                 .ext => {
-                    if (ch == '\r') d.state = .size_lf else if (ch == '\n') d.afterSizeLine();
+                    if (ch == '\r') {
+                        d.state = .size_lf;
+                    } else if (ch == '\n') {
+                        d.afterSizeLine();
+                    } else {
+                        d.ext_bytes += 1;
+                        if (d.ext_bytes > max_ext) return error.BadChunk;
+                    }
                     i += 1;
                 },
                 .size_lf => {
@@ -495,15 +515,27 @@ pub const ChunkedDecoder = struct {
                     i += 1;
                 },
                 .trailer_start => {
-                    if (ch == '\r') d.state = .final_lf else if (ch == '\n') d.state = .done else d.state = .trailer;
+                    if (ch == '\r') {
+                        d.state = .final_lf;
+                    } else if (ch == '\n') {
+                        d.state = .done;
+                    } else {
+                        d.trailer_bytes += 1;
+                        if (d.trailer_bytes > max_trailer) return error.BadChunk;
+                        d.state = .trailer;
+                    }
                     i += 1;
                 },
                 .trailer => {
+                    d.trailer_bytes += 1;
+                    if (d.trailer_bytes > max_trailer) return error.BadChunk;
                     if (ch == '\n') d.state = .trailer_start else if (ch == '\r') d.state = .trailer_lf;
                     i += 1;
                 },
                 .trailer_lf => {
                     if (ch != '\n') return error.BadChunk;
+                    d.trailer_bytes += 1;
+                    if (d.trailer_bytes > max_trailer) return error.BadChunk;
                     d.state = .trailer_start;
                     i += 1;
                 },
@@ -525,6 +557,7 @@ pub const ChunkedDecoder = struct {
         d.state = .size;
         d.remaining = 0;
         d.size_digits = 0;
+        d.ext_bytes = 0;
     }
     pub fn isDone(d: *const ChunkedDecoder) bool {
         return d.state == .done;
@@ -741,4 +774,46 @@ test "ByteIter matches a linear scan" {
             from = (want orelse break) + 1;
         }
     }
+}
+
+test "absolute-form requires a Host header in HTTP/1.1 and a non-empty authority" {
+    var req: Request = .{};
+    var pb: [256]u8 = undefined;
+    try t.expectError(error.BadRequest, parse("GET http://example.com/ HTTP/1.1\r\n\r\n", &req, &pb));
+    try t.expectError(error.BadRequest, parse("GET http:///path HTTP/1.1\r\nHost: example.com\r\n\r\n", &req, &pb));
+    try t.expectError(error.BadRequest, parse("GET http:///path HTTP/1.0\r\n\r\n", &req, &pb));
+    try t.expectEqual(Status.complete, try parse("GET http://example.com/a HTTP/1.0\r\n\r\n", &req, &pb));
+    try t.expectEqualStrings("example.com", req.host.?);
+}
+
+test "HTTP/1.0 Connection: close overrides keep-alive" {
+    var req: Request = .{};
+    var pb: [256]u8 = undefined;
+    try t.expectEqual(Status.complete, try parse("GET / HTTP/1.0\r\nConnection: close, keep-alive\r\n\r\n", &req, &pb));
+    try t.expect(!req.keep_alive);
+    try t.expectEqual(Status.complete, try parse("GET / HTTP/1.0\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n", &req, &pb));
+    try t.expect(!req.keep_alive);
+}
+
+test "chunked decoder bounds extension and trailer size" {
+    var d: ChunkedDecoder = .{};
+    var ext_buf: [5000]u8 = @splat('a');
+    ext_buf[0] = '1';
+    ext_buf[1] = ';';
+    try t.expectError(error.BadChunk, d.feed(&ext_buf));
+
+    d = .{};
+    var init = "0\r\n".*;
+    _ = try d.feed(&init);
+    const trailer_line = "X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n";
+    var hit_err = false;
+    for (0..250) |_| {
+        var line = trailer_line.*;
+        if (d.feed(&line)) |_| {} else |err| {
+            try t.expectEqual(error.BadChunk, err);
+            hit_err = true;
+            break;
+        }
+    }
+    try t.expect(hit_err);
 }
