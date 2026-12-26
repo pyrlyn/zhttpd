@@ -54,3 +54,4 @@ deps/http-install/
 .obsidian/cache
 
 /modules/raft/coverage.out
+ci/cue/.deps/
