@@ -825,13 +825,14 @@ fn writeExpires(conn: *Conn, w: *std.Io.Writer, status: u16, mtime: ?i64) !void 
         .epoch => try w.writeAll("Expires: Thu, 01 Jan 1970 00:00:01 GMT\r\nCache-Control: no-cache\r\n"),
         .max => try w.writeAll("Expires: Thu, 31 Dec 2037 23:55:55 GMT\r\nCache-Control: max-age=315360000\r\n"),
         .offset => |s| {
-            try w.print("Expires: {s}\r\n", .{response.httpDate(&db, now + s)});
+            try w.print("Expires: {s}\r\n", .{response.httpDate(&db, now +| s)});
             if (s < 0) try w.writeAll("Cache-Control: no-cache\r\n") else try w.print("Cache-Control: max-age={d}\r\n", .{s});
         },
         .modified => |s| {
-            const t = (mtime orelse now) + s;
+            // Saturating: a file's mtime can be any i64.
+            const t = (mtime orelse now) +| s;
             try w.print("Expires: {s}\r\n", .{response.httpDate(&db, t)});
-            try w.print("Cache-Control: max-age={d}\r\n", .{@max(0, t - now)});
+            try w.print("Cache-Control: max-age={d}\r\n", .{@max(0, t -| now)});
         },
     }
 }
