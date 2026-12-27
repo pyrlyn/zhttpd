@@ -88,9 +88,15 @@ pub fn civil(ts: i64) Civil {
 const wdays = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
-/// IMF-fixdate: "Tue, 10 Nov 2026 07:30:00 GMT" (29 bytes).
+/// Unix seconds of 0001-01-01T00:00:00Z and 9999-12-31T23:59:59Z: the years an
+/// IMF-fixdate can spell in four digits.
+const min_http_ts: i64 = -62135596800;
+const max_http_ts: i64 = 253402300799;
+
+/// IMF-fixdate: "Tue, 10 Nov 2026 07:30:00 GMT" (29 bytes). Times outside years
+/// 1..9999 (a file's mtime can be any i64) are clamped to the nearest one.
 pub fn httpDate(buf: *[29]u8, ts: i64) []const u8 {
-    const c = civil(ts);
+    const c = civil(@max(min_http_ts, @min(ts, max_http_ts)));
     return std.fmt.bufPrint(buf, "{s}, {d:0>2} {s} {d:0>4} {d:0>2}:{d:0>2}:{d:0>2} GMT", .{ wdays[c.wday], c.day, months[c.month - 1], @as(u64, @intCast(c.year)), c.hour, c.min, c.sec }) catch unreachable;
 }
 
@@ -161,6 +167,16 @@ test "dates" {
     try std.testing.expectEqual(@as(?i64, 1794295800), parseHttpDate("Tue Nov 10 07:30:00 2026"));
     var l: [26]u8 = undefined;
     try std.testing.expectEqualStrings("10/Nov/2026:09:30:00 +0200", logDate(&l, 1794295800, 7200));
+}
+
+test "httpDate clamps times outside four-digit years" {
+    var b: [29]u8 = undefined;
+    try std.testing.expectEqualStrings("Fri, 31 Dec 9999 23:59:59 GMT", httpDate(&b, 253402300799));
+    try std.testing.expectEqualStrings("Fri, 31 Dec 9999 23:59:59 GMT", httpDate(&b, 300000000000));
+    try std.testing.expectEqualStrings("Fri, 31 Dec 9999 23:59:59 GMT", httpDate(&b, std.math.maxInt(i64)));
+    try std.testing.expectEqualStrings("Mon, 01 Jan 0001 00:00:00 GMT", httpDate(&b, -62135596800));
+    try std.testing.expectEqualStrings("Mon, 01 Jan 0001 00:00:00 GMT", httpDate(&b, -70000000000));
+    try std.testing.expectEqualStrings("Mon, 01 Jan 0001 00:00:00 GMT", httpDate(&b, std.math.minInt(i64)));
 }
 
 test "date fields are digits within range" {
