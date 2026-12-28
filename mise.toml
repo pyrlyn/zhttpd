@@ -9,7 +9,7 @@ cmake = "3.31.12"
 ninja = "1.13.2"
 "conda:clang" = "23.1.4"
 "conda:llvm-tools" = "23.1.4"
-perl = "5.44.0.0"
+perl = "5.45.6"
 "conda:make" = "4.4.1"
 "github:go-acme/lego" = "5.6.0"
 
