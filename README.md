@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="zhttpd logo" width="96" height="96">
+  </picture>
+</p>
+
 <h1><img src="src/http/assets/icon.svg" width="32" height="32" alt="" align="absmiddle"> zhttpd</h1>
 
 A Zig HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3 server with native TOML settings and nginx, Apache, OpenLiteSpeed and Caddy adapters.
