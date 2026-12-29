@@ -3,5 +3,19 @@
   "extends": [
     "local>pyrlyn/.github:renovate-config",
     "local>pyrlyn/ci:renovate-cue"
+  ],
+  "packageRules": [
+    {
+      "description": "mise installs Perl from relocatable-perl; upstream Perl releases may not exist there",
+      "matchManagers": [
+        "mise"
+      ],
+      "matchDepNames": [
+        "perl",
+        "aqua:skaji/relocatable-perl"
+      ],
+      "datasource": "github-releases",
+      "packageName": "skaji/relocatable-perl"
+    }
   ]
 }

@@ -32,7 +32,7 @@ workflows: sonar: {
 			name: "Install pinned Go toolchain"
 			uses: shared.#Actions.mise.ref
 			with: {
-				version:          "2026.11.14"
+				version:          "2026.12.15"
 				cache_key_prefix: "mise-sonar-go"
 			}
 		}, {
