@@ -55,6 +55,9 @@ workflows: ci: {
 					cache_key_prefix: "mise-native"
 				}
 			}, {
+				name: "Check Perl version pin"
+				run:  "python3 tests/perl_pin.py"
+			}, {
 				name: "Cache Zig compilation"
 				uses: shared.#Actions.cache.ref
 				with: {
