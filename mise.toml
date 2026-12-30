@@ -1,15 +1,16 @@
-min_version = "2026.11.14"
+min_version = "2026.12.15"
 
 [tools]
-go = "1.27.1"
+go = "1.27.5"
 zig = "0.17.1"
 python = "3.13.15"
-uv = "0.13.5"
+uv = "0.14.0"
 cmake = "3.31.12"
 ninja = "1.13.2"
 "conda:clang" = "23.1.4"
 "conda:llvm-tools" = "23.1.4"
-perl = "5.44.0.0"
+# mise installs perl from skaji/relocatable-perl, whose versions have four components.
+perl = "5.44.0.1"
 "conda:make" = "4.4.1"
 "github:go-acme/lego" = "5.10.3"
 
