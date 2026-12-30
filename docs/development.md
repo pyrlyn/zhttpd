@@ -319,3 +319,13 @@ in `src/nginx/directives.zig` is the source for `zhttpd --directives`; use it ra
 than maintaining a separate full directive list. When adding a built-in status
 page, update its explanation, the documented code list, and the buffer/length
 checks.
+
+## Perl version
+
+mise installs Perl from skaji/relocatable-perl. Its versions have four components, such as
+`5.44.0.1`; an upstream Perl/perl5 version such as `5.45.6` cannot be installed this way.
+The repository's Renovate configuration therefore reads Perl versions from relocatable-perl releases.
+List available versions with `mise ls-remote perl` and update `perl` in `mise.toml`.
+The offline check `python3 tests/perl_pin.py` runs in the native Linux CI job. To disable it,
+remove `Check Perl version pin` from `ci/cue/ci.cue` and regenerate the workflows.
+The check verifies the version format and Renovate source only; it does not query the remote release list.

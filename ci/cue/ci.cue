@@ -51,9 +51,12 @@ workflows: ci: {
 				name: "Install pinned Zig, Go and Python"
 				uses: shared.#Actions.mise.ref
 				with: {
-					version:          "2026.11.14"
+					version:          "2026.12.15"
 					cache_key_prefix: "mise-native"
 				}
+			}, {
+				name: "Check Perl version pin"
+				run:  "python3 tests/perl_pin.py"
 			}, {
 				name: "Cache Zig compilation"
 				uses: shared.#Actions.cache.ref
@@ -121,7 +124,7 @@ workflows: ci: {
 				name: "Install pinned complete toolchain"
 				uses: shared.#Actions.mise.ref
 				with: {
-					version:          "2026.11.14"
+					version:          "2026.12.15"
 					cache_key_prefix: "mise-protocols"
 				}
 			}, {
@@ -223,7 +226,7 @@ workflows: ci: {
 			}, {
 				uses: shared.#Actions.mise.ref
 				with: {
-					version:          "2026.11.14"
+					version:          "2026.12.15"
 					cache_key_prefix: "mise-aws-lc"
 				}
 			}, {
@@ -290,7 +293,7 @@ workflows: ci: {
 				name: "Install pinned Zig, Go and Python"
 				uses: shared.#Actions.mise.ref
 				with: {
-					version:          "2026.11.14"
+					version:          "2026.12.15"
 					cache_key_prefix: "mise-native"
 				}
 			}, {
