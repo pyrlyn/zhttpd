@@ -12,7 +12,7 @@ ninja = "1.13.2"
 # mise installs perl from skaji/relocatable-perl, whose versions have four components.
 perl = "5.44.0.1"
 "conda:make" = "4.4.1"
-"github:go-acme/lego" = "5.6.0"
+"github:go-acme/lego" = "5.10.3"
 
 [env]
 CC = "clang"
