@@ -13,7 +13,7 @@ fetch "https://nginx.org/download/nginx-$NGINX.tar.gz" nginx-$NGINX.tar.gz
 fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz" openssl-$OPENSSL.tar.gz
 fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz.sha256" openssl-$OPENSSL.tar.gz.sha256
 fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2/pcre2-$PCRE2.tar.gz" pcre2-$PCRE2.tar.gz
-fetch "https://zlib.net/fossils/zlib-$ZLIB.tar.gz" zlib-$ZLIB.tar.gz
+fetch "https://github.com/madler/zlib/releases/download/v$ZLIB/zlib-$ZLIB.tar.gz" zlib-$ZLIB.tar.gz
 want=$(awk '{print $1}' openssl-$OPENSSL.tar.gz.sha256); got=$(shasum -a 256 openssl-$OPENSSL.tar.gz | awk '{print $1}')
 [ "$want" = "$got" ] || { echo "openssl sha256 mismatch: $got != $want"; exit 1; }
 echo "openssl-$OPENSSL sha256 OK (published): $got"
