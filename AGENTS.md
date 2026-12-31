@@ -2,6 +2,14 @@
 
 If an AGENTS.md or CLAUDE.md exists higher in the tree, follow it too; on conflict, ask the creator.
 
+## Organization rules
+
+Follow the [pyrlyn organization rules](https://github.com/pyrlyn/.github/blob/main/docs/Home.md),
+including the [Zig engineering profile](https://github.com/pyrlyn/.github/blob/main/docs/profiles/zig.md)
+and [CUE-generated CI profile](https://github.com/pyrlyn/.github/blob/main/docs/profiles/ci-cue.md).
+Keep the repository-specific rules below; ask the creator about conflicts rather than overriding
+mandatory organization rules.
+
 ## What this repo is
 
 zhttpd is an HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3 server written in Zig for macOS (kqueue) and
@@ -25,21 +33,14 @@ in-tree Zig package `modules/quic`. Tool versions and tasks are pinned in `mise.
 Docs and specs are kept in Obsidian format. The repository root is the vault (`.obsidian/`);
 notes live in `docs/` and start from `docs/Home.md`.
 
-- Every note starts with YAML frontmatter: `title` and `tags` (the repository name plus the note
-  type: `moc`, `overview`, `architecture`, `module`, `guide`, `reference`, `spec`, `research` or
-  `adr`).
+- Follow the [organization Markdown and Obsidian rules](https://github.com/pyrlyn/.github/blob/main/docs/markdown-vault.md).
 - Link notes with wiki-links (`[[Note]]`, `[[Note#Heading]]`, `[[Note|text]]`) and embed with
   `![[file]]`. Use Markdown links only for URLs and for source files and folders.
-- Every new note is linked from `docs/Home.md` or from a note it links to. No orphan notes and no
-  broken wiki-links.
-- `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, the changelog and the plan files stay plain GitHub
-  Markdown.
-- A change that alters behavior a note describes updates that note in the same pull request.
 
 ## CI workflows
 
-`.github/workflows/*.yml` are generated from the CUE package in `ci/cue`, which takes the shared
-rules from [pyrlyn/ci](https://github.com/pyrlyn/ci). Edit the CUE, never the YAML:
+Use the repository's CUE package in `ci/cue` with shared rules from [pyrlyn/ci](https://github.com/pyrlyn/ci).
+The generated outputs are `.github/workflows/*.yml`. The local commands are:
 
 ```bash
 bash ci/cue/gen.sh         # write the workflows
