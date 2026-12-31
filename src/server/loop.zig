@@ -41,10 +41,11 @@ const Kqueue = struct {
             .{ .ident = @intCast(fd), .filter = c.EVFILT.WRITE, .flags = c.EV.ADD | c.EV.CLEAR, .fflags = 0, .data = 0, .udata = udata },
         });
     }
-    /// Closing the fd removes kqueue registrations automatically.
+    /// The fd may stay open, so its filters go one by one; one that is not
+    /// registered only reports an error.
     pub fn remove(l: *Kqueue, fd: c_int) void {
-        _ = l;
-        _ = fd;
+        for ([_]i16{ c.EVFILT.READ, c.EVFILT.WRITE }) |filter|
+            l.change(&.{.{ .ident = @intCast(fd), .filter = filter, .flags = c.EV.DELETE, .fflags = 0, .data = 0, .udata = 0 }}) catch {};
     }
 
     pub fn wait(l: *Kqueue, out: []Event, timeout_ms: i32) []Event {

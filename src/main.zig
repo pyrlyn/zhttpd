@@ -321,6 +321,10 @@ const Generation = struct {
     cfg: *config.Config,
     /// per Listen: fds (1 shared, or one per worker with reuseport on Linux)
     fds: [][]c_int,
+    /// QUIC sockets keep their number across reloads (0 for TCP), and each one
+    /// has a place in `quic_group`, unless none was left.
+    sockets: [][]u64,
+    seats: [][]?u8,
     sni: []?*tls.SniTable,
     pids: []c.pid_t,
     error_fd: c_int,
@@ -329,7 +333,30 @@ const Generation = struct {
     protected_tls_inodes: []u64,
 };
 
-const Sock = struct { addr: z.http.addr.Addr, fd: c_int, used: bool, quic: bool };
+const Sock = struct { addr: z.http.addr.Addr, fd: c_int, used: bool, quic: bool, reuseport: bool, socket: u64 };
+
+/// The QUIC endpoints of all workers, once a configuration has any.
+var quic_group: ?*multiplex.Group = null;
+var last_quic_socket: u64 = 0;
+
+fn quicGroup(gpa: std.mem.Allocator) !*multiplex.Group {
+    if (!multiplex.enabled) return error.HttpNotBuilt;
+    if (quic_group) |g| return g;
+    const g = try gpa.create(multiplex.Group);
+    errdefer gpa.destroy(g);
+    try g.init();
+    quic_group = g;
+    return g;
+}
+
+fn wakeWorker(pid: c.pid_t) void {
+    _ = kill(pid, SIGQUIT);
+}
+
+/// A worker of a previous generation, or of a stopping master, has exited.
+fn workerLeft(pid: c.pid_t) void {
+    if (multiplex.enabled) if (quic_group) |g| g.leave(pid, wakeWorker);
+}
 
 fn openErrorLog(cfg: *config.Config) c_int {
     const p = cfg.error_log.path;
@@ -377,6 +404,19 @@ fn prepare(gpa: std.mem.Allocator, cfg: *config.Config, old: []Sock, diag: *Diag
     const fds = try gpa.alloc([]c_int, cfg.listens.len);
     errdefer gpa.free(fds);
     @memset(fds, &.{});
+    const sockets = try gpa.alloc([]u64, cfg.listens.len);
+    @memset(sockets, &.{});
+    const seats = try gpa.alloc([]?u8, cfg.listens.len);
+    @memset(seats, &.{});
+    errdefer {
+        for (sockets) |list| gpa.free(list);
+        gpa.free(sockets);
+        for (seats) |list| {
+            if (multiplex.enabled) for (list) |seat| if (seat) |o| quic_group.?.close(o);
+            gpa.free(list);
+        }
+        gpa.free(seats);
+    }
     const sni = try gpa.alloc(?*tls.SniTable, cfg.listens.len);
     @memset(sni, null);
     errdefer {
@@ -401,19 +441,38 @@ fn prepare(gpa: std.mem.Allocator, cfg: *config.Config, old: []Sock, diag: *Diag
     }
     for (cfg.listens, 0..) |*l, li| {
         const per_worker = builtin.os.tag == .linux and l.opts.reuseport;
-        const n: usize = if (per_worker) nw else 1;
+        var n: usize = if (per_worker) nw else 1;
+        // Every QUIC socket of the address stays in use: connections live on
+        // it, and the kernel keeps handing it a share of the new clients.
+        if (l.opts.quic) {
+            var reusable: usize = 0;
+            for (old) |s| reusable += @intFromBool(!s.used and s.quic and s.addr.eql(l.addr) and (s.reuseport or !per_worker));
+            n = @max(n, reusable);
+        }
         fds[li] = try gpa.alloc(c_int, n);
         @memset(fds[li], -1);
+        sockets[li] = try gpa.alloc(u64, n);
+        @memset(sockets[li], 0);
+        seats[li] = try gpa.alloc(?u8, n);
+        @memset(seats[li], null);
         for (0..n) |k| {
             // reuse a socket from the previous generation (reload) when possible
             var reused: ?c_int = null;
-            if (!per_worker) for (old) |*s| {
-                if (!s.used and s.quic == l.opts.quic and s.addr.eql(l.addr)) {
+            if (!per_worker or l.opts.quic) for (old) |*s| {
+                if (!s.used and s.quic == l.opts.quic and s.addr.eql(l.addr) and (s.reuseport or !per_worker)) {
                     s.used = true;
                     reused = s.fd;
+                    sockets[li][k] = s.socket;
                     break;
                 }
             };
+            if (l.opts.quic) {
+                if (reused == null) {
+                    last_quic_socket += 1;
+                    sockets[li][k] = last_quic_socket;
+                }
+                if (multiplex.enabled) seats[li][k] = (quicGroup(gpa) catch return error.Listen).open(sockets[li][k]);
+            }
             if (reused) |fd| {
                 fds[li][k] = fd;
                 continue;
@@ -445,30 +504,56 @@ fn prepare(gpa: std.mem.Allocator, cfg: *config.Config, old: []Sock, diag: *Diag
     const after_inodes = try protectedTlsInodes(gpa, cfg);
     defer gpa.free(after_inodes);
     if (!std.mem.eql(u64, protected_inodes, after_inodes)) return error.ActiveTlsFilesChanged;
-    return .{ .cfg = cfg, .fds = fds, .sni = sni, .pids = try gpa.alloc(c.pid_t, nw), .error_fd = openErrorLog(cfg), .encrypted_snapshots = snapshots, .cleanup_retries = retries, .protected_tls_inodes = protected_inodes };
+    return .{ .cfg = cfg, .fds = fds, .sockets = sockets, .seats = seats, .sni = sni, .pids = try gpa.alloc(c.pid_t, nw), .error_fd = openErrorLog(cfg), .encrypted_snapshots = snapshots, .cleanup_retries = retries, .protected_tls_inodes = protected_inodes };
+}
+
+fn servesQuic(gen: *const Generation, idx: usize, k: usize) bool {
+    return k % gen.pids.len == idx;
+}
+
+fn seatWorker(gen: *const Generation, idx: usize, pid: c.pid_t) void {
+    if (multiplex.enabled) for (gen.seats) |list| for (list, 0..) |seat, k| {
+        if (seat) |o| if (servesQuic(gen, idx, k)) quic_group.?.seat(o, pid);
+    };
 }
 
 fn spawnWorker(gpa: std.mem.Allocator, gen: *Generation, idx: usize, acme_lock: ?c_int) c.pid_t {
     const pid = c.fork();
-    if (pid != 0) return pid;
+    if (pid != 0) {
+        if (pid > 0) seatWorker(gen, idx, pid);
+        return pid;
+    }
     // Workers must not retain the ACME staging lock across future renewals.
     if (acme_lock) |fd| _ = c.close(fd);
     installSignals(workerSignal);
     var listeners: std.ArrayList(worker_mod.Listener) = .empty;
+    var own: std.ArrayList(u8) = .empty;
     for (gen.cfg.listens, 0..) |*l, li| {
         const fds = gen.fds[li];
+        // Each QUIC socket has exactly one engine. Linux reuseport hashes a
+        // client's UDP tuple to a socket; a single one stays on worker 0. The
+        // engines pass on what belongs to another one.
+        if (l.opts.quic) {
+            for (fds, gen.seats[li], 0..) |fd, seat, k| {
+                if (!servesQuic(gen, idx, k)) {
+                    net.close(fd);
+                    continue;
+                }
+                listeners.append(gpa, .{ .fd = fd, .listen = l, .sni = gen.sni[li] }) catch c.exit(2);
+                if (multiplex.enabled) if (seat) |o| {
+                    listeners.items[listeners.items.len - 1].seat = .{ .group = quic_group.?, .owner = o };
+                    own.append(gpa, o) catch c.exit(2);
+                };
+            }
+            continue;
+        }
         const fd = if (fds.len > 1) fds[idx % fds.len] else fds[0];
         if (fds.len > 1) for (fds, 0..) |other, k| {
             if (k != idx % fds.len) net.close(other);
         };
-        // Each QUIC socket has exactly one engine. Linux reuseport hashes a
-        // client's UDP tuple to its worker; a shared socket stays on worker 0.
-        if (l.opts.quic and fds.len == 1 and idx != 0) {
-            net.close(fd);
-            continue;
-        }
         listeners.append(gpa, .{ .fd = fd, .listen = l, .sni = gen.sni[li] }) catch c.exit(2);
     }
+    if (multiplex.enabled) if (quic_group) |g| g.mesh.keep(own.items);
     var w: worker_mod.Worker = undefined;
     w.init(gpa, gen.cfg, listeners.items, gen.error_fd, @intCast(idx)) catch c.exit(2);
     tls.enableBufferPool();
@@ -539,6 +624,10 @@ fn destroyConfig(gpa: std.mem.Allocator, cfg: *config.Config) void {
 fn releaseGeneration(gpa: std.mem.Allocator, gen: *Generation) void {
     for (gen.fds) |list| gpa.free(list);
     gpa.free(gen.fds);
+    for (gen.sockets) |list| gpa.free(list);
+    gpa.free(gen.sockets);
+    for (gen.seats) |list| gpa.free(list);
+    gpa.free(gen.seats);
     for (gen.sni) |table| if (table) |t| {
         if (tls.enabled) tls.freeSni(gpa, t);
     };
@@ -547,6 +636,21 @@ fn releaseGeneration(gpa: std.mem.Allocator, gen: *Generation) void {
     gpa.free(gen.encrypted_snapshots);
     gpa.free(gen.cleanup_retries);
     gpa.free(gen.protected_tls_inodes);
+}
+
+/// Tells the workers of a replaced generation which QUIC sockets the new one
+/// reads. They keep only the connections they have.
+fn handQuicSockets(gen: *const Generation, socks: []const Sock) void {
+    if (!multiplex.enabled) return;
+    for (gen.sockets, gen.seats) |sockets, seats| for (sockets, seats, 0..) |socket, seat, k| {
+        const o = seat orelse continue;
+        // The worker had died and was not started again.
+        if (gen.pids[k % gen.pids.len] <= 0) {
+            quic_group.?.close(o);
+            continue;
+        }
+        for (socks) |s| if (s.used and s.socket == socket) quic_group.?.hand(o);
+    };
 }
 
 fn samePidPath(a: ?[]const u8, b: ?[]const u8) bool {
@@ -792,6 +896,7 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
             };
             for (old.items, 0..) |p, k| if (p == pid) {
                 _ = old.swapRemove(k);
+                workerLeft(pid);
                 break;
             };
             if (respawn) |k| {
@@ -823,6 +928,7 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
                     for (gen.pids) |*p| if (p.* == pid) {
                         p.* = 0;
                     };
+                    workerLeft(pid);
                     for (old.items, 0..) |p, k| if (p == pid) {
                         _ = old.swapRemove(k);
                         break;
@@ -922,8 +1028,9 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
             pending = null;
             var socks: std.ArrayList(Sock) = .empty;
             defer socks.deinit(gpa);
-            for (gen.cfg.listens, 0..) |l, li| if (gen.fds[li].len == 1) {
-                socks.append(gpa, .{ .addr = l.addr, .fd = gen.fds[li][0], .used = false, .quic = l.opts.quic }) catch {};
+            for (gen.cfg.listens, 0..) |l, li| if (gen.fds[li].len == 1 or l.opts.quic) {
+                for (gen.fds[li], gen.sockets[li]) |fd, socket|
+                    socks.append(gpa, .{ .addr = l.addr, .fd = fd, .used = false, .quic = l.opts.quic, .reuseport = l.opts.reuseport, .socket = socket }) catch {};
             };
             // A renewed certificate stays due until a generation has loaded it:
             // a failed attempt keeps `refresh_tls` and is retried after a pause.
@@ -965,10 +1072,11 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
             // leaving UDP packets assigned to an abandoned receive queue.
             // Old workers retain their own descriptors until they shut down.
             for (socks.items) |s| if (!s.used) net.close(s.fd);
-            for (gen.fds) |fds| if (fds.len > 1) for (fds) |fd| net.close(fd);
+            for (gen.cfg.listens, gen.fds) |l, fds| if (fds.len > 1 and !l.opts.quic) for (fds) |fd| net.close(fd);
             // likewise the previous error log: `prepare` opened this generation's own
             if (gen.error_fd > 2) net.close(gen.error_fd);
             for (next.pids, 0..) |*p, k| p.* = spawnWorker(gpa, &next, k, if (encrypted_job) |job| job.lock_fd else null);
+            handQuicSockets(&gen, socks.items);
             for (gen.pids) |p| if (p > 0) {
                 _ = kill(p, SIGQUIT);
                 old.append(gpa, p) catch {};

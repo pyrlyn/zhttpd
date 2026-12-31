@@ -48,7 +48,9 @@ static void output_growth_and_cache(void) {
     cached_streams = 0; cached_output_bytes = 0;
 }
 static void *capture_bridge(void *user, void *p, const struct sockaddr *peer,
-                            const struct sockaddr *local, int version) {
+                            const struct sockaddr *local, int version, int flags) {
+    /* No test session here has TLS. */
+    assert(flags == (OPEN_PLAIN | (((stream *)p)->connect ? OPEN_CONNECT : 0)));
     (void)peer; (void)local; assert(version == 2); ++*(unsigned *)user; return p;
 }
 static void request_body_growth(void) {
@@ -168,8 +170,61 @@ static void request_bridge_format_and_limit(void) {
     assert(start_request(p) == -1 && opened == 3);
     free_stream(p);
 }
+#define field(f, p, n, v) f(p, (const uint8_t *)(n), strlen(n), (const uint8_t *)(v), strlen(v))
+static void request_trailers(void) {
+    unsigned opened = 0; session s = {.open = capture_bridge, .user = &opened};
+    stream *p = new_stream(&s, 1); assert(p);
+    assert(!field(header, p, ":method", "POST") && !field(header, p, ":path", "/") && !field(header, p, ":authority", "a"));
+    assert(field(trailer, p, "early", "1") == -1); /* not before the body */
+    assert(start_request(p) == 0);
+    p->input_len = 0;
+    assert(body(p, (const uint8_t *)"abc", 3) == 0);
+    assert(field(trailer, p, "x-sum", "1") == 0 && field(trailer, p, "x-two", "") == 0);
+    assert(field(trailer, p, ":path", "/x") == -1 && field(trailer, p, "x", "a\r\nb: c") == -1);
+    assert(end_request(p) == 0);
+    const char expected[] = "3\r\nabc\r\n0\r\nx-sum: 1\r\nx-two: \r\n\r\n";
+    assert(p->input_len == sizeof(expected) - 1 && !memcmp(p->input, expected, sizeof(expected) - 1));
+    p->request = NULL; p->closed = 1; sweep(&s);
+    /* The next stream takes the cached buffers, but none of the fields. */
+    p = new_stream(&s, 3); assert(p && !p->trailers && !p->trailers_len);
+    free_stream(p);
+}
+static int submitted_status(stream *p, const char *head) {
+    p->submitted = 0; p->output_len = strlen(head); memcpy(p->output, head, p->output_len);
+    return response_headers(p) ? -1 : p->submitted;
+}
+static void extended_connect(void) {
+    unsigned opened = 0; session s = {.open = capture_bridge, .user = &opened};
+    nghttp2_session_callbacks *cb;
+    assert(nghttp2_session_callbacks_new(&cb) == 0);
+    assert(nghttp2_session_server_new(&s.h2, cb, NULL) == 0);
+    nghttp2_session_callbacks_del(cb);
+    stream *p = new_stream(&s, 1); assert(p);
+    assert(!field(header, p, ":method", "CONNECT") && !field(header, p, ":protocol", "websocket"));
+    assert(!field(header, p, ":scheme", "http") && !field(header, p, ":path", "/ws") && !field(header, p, ":authority", "a"));
+    assert(!field(header, p, "sec-websocket-version", "13"));
+    assert(start_request(p) == 0 && opened == 1);
+    const char expected[] = "GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nsec-websocket-version: 13\r\n\r\n";
+    assert(p->input_len == sizeof(expected) - 1 && !memcmp(p->input, expected, sizeof(expected) - 1));
+    /* The bytes after the head are the connection itself. */
+    p->input_len = 0;
+    assert(body(p, (const uint8_t *)"raw", 3) == 0 && p->input_len == 3 && !memcmp(p->input, "raw", 3));
+    /* Only a handler that took the stream may answer 2xx. */
+    assert(submitted_status(p, "HTTP/1.1 200 OK\r\n\r\n") == -1);
+    assert(submitted_status(p, "HTTP/1.1 501 Not Implemented\r\n\r\n") == 1);
+    zhttp_stream_accept(p);
+    p->request = NULL; free_stream(p); s.streams = NULL; s.nstreams = 0;
+    p = new_stream(&s, 3); assert(p); zhttp_stream_accept(p); p->connect = 1;
+    assert(submitted_status(p, "HTTP/1.1 200 OK\r\n\r\n") == 1);
+    free_stream(p); s.streams = NULL; s.nstreams = 0;
+    p = new_stream(&s, 5); assert(p);
+    assert(!field(header, p, ":method", "CONNECT") && !field(header, p, ":protocol", "connect-udp"));
+    assert(!field(header, p, ":path", "/") && !field(header, p, ":authority", "a"));
+    assert(start_request(p) == -1 && opened == 1);
+    free_stream(p); nghttp2_session_del(s.h2);
+}
 int main(void) {
-    output_growth_and_cache(); request_body_growth(); allocation_failure(); h2_file_lifetime(); request_bridge_format_and_limit();
-    puts("PASS: input/output growth, allocation failure, bounded cache, HTTP/2 file ownership/backpressure and request limits");
+    output_growth_and_cache(); request_body_growth(); allocation_failure(); h2_file_lifetime(); request_bridge_format_and_limit(); request_trailers(); extended_connect();
+    puts("PASS: input/output growth, allocation failure, bounded cache, HTTP/2 file ownership/backpressure, request limits, trailers and extended CONNECT");
     return 0;
 }

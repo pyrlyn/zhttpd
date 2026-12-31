@@ -45,6 +45,8 @@ const frame_max_push_id = 0x0d;
 const setting_qpack_capacity = 0x01;
 const setting_max_field_section = 0x06;
 const setting_blocked_streams = 0x07;
+/// Extended CONNECT is accepted (RFC 9220 §3).
+const setting_connect_protocol = 0x08;
 
 /// Largest encoded request field section accepted.
 pub const max_field_section: usize = 16 * 1024;
@@ -128,7 +130,12 @@ pub const Request = struct {
     scheme: []const u8 = "",
     authority: []const u8 = "",
     path: []const u8 = "",
+    /// `:protocol` of an extended CONNECT; empty for every other request.
     protocol: []const u8 = "",
+    /// Trailer fields, complete once `ended` is true. They stay valid until
+    /// `release`.
+    trailers: std.ArrayList(Field) = .empty,
+    trailer_text: []u8 = &.{},
     /// Reserved send slice for zero-copy DATA (header space included).
     reserved: []u8 = &.{},
     /// `reserved` points into the server bounce buffer, not the stream ring.
@@ -150,8 +157,8 @@ pub const Request = struct {
 
     // ---- request body ----
 
-    /// Reads request body bytes, skipping frame headers, unknown frames and
-    /// trailers. Returns 0 when nothing is available (see `ended`).
+    /// Reads request body bytes, skipping frame headers and unknown frames
+    /// and collecting trailers. Returns 0 when nothing is available (see `ended`).
     pub fn read(r: *Request, out: []u8) usize {
         const s = r.stream orelse return 0;
         var done: usize = 0;
@@ -262,23 +269,34 @@ pub const Request = struct {
 
     fn collectTrailers(r: *Request, s: *Stream) bool {
         if (!r.collectBlock(s)) return false;
-        // Validate the encoding; trailer fields are not forwarded.
         // Sized like the head's scratch: a fixed buffer would turn a large
         // but valid trailer section into a connection error.
         const a = r.session.server.alloc;
-        const scratch = a.alloc(u8, r.block.items.len * 2 + 64) catch {
+        r.trailer_text = a.alloc(u8, r.block.items.len * 2 + 64) catch {
             r.abort(Error.internal);
             return false;
         };
-        defer a.free(scratch);
-        var d = qpack.Decoder.init(r.block.items, scratch) catch {
+        var d = qpack.Decoder.init(r.block.items, r.trailer_text) catch {
             r.failSession(qpack.decompression_failed);
             return false;
         };
         while (d.next() catch {
             r.failSession(qpack.decompression_failed);
             return false;
-        }) |_| {}
+        }) |f| {
+            // RFC 9114 §4.2, §4.3: lowercase names, no pseudo-header fields.
+            var valid = f.name.len != 0 and f.name[0] != ':';
+            for (f.name) |ch| valid = valid and !(ch >= 'A' and ch <= 'Z');
+            if (!valid) return r.malformed();
+            if (r.trailers.items.len >= max_fields) {
+                r.abort(Error.excessive_load);
+                return false;
+            }
+            r.trailers.append(a, f) catch {
+                r.abort(Error.internal);
+                return false;
+            };
+        }
         r.state = .trailers;
         return true;
     }
@@ -374,7 +392,10 @@ pub const Request = struct {
             };
         }
         if (r.method.len == 0) return r.malformed();
-        if (!std.mem.eql(u8, r.method, "CONNECT") and (r.scheme.len == 0 or r.path.len == 0)) return r.malformed();
+        const connect = std.mem.eql(u8, r.method, "CONNECT");
+        // RFC 8441 §4: an extended CONNECT names its target like other requests.
+        if (r.protocol.len != 0 and !connect) return r.malformed();
+        if ((!connect or r.protocol.len != 0) and (r.scheme.len == 0 or r.path.len == 0)) return r.malformed();
         return true;
     }
 
@@ -604,6 +625,8 @@ pub const Session = struct {
         bw.varint(0);
         bw.varint(setting_max_field_section);
         bw.varint(max_field_section);
+        bw.varint(setting_connect_protocol);
+        bw.varint(1);
         w.varint(bw.pos);
         w.bytes(body[0..bw.pos]);
         _ = s.write(buf[0..w.pos]) catch {
@@ -769,9 +792,11 @@ pub const Server = struct {
         sv.alloc.destroy(sv);
     }
 
-    /// Graceful shutdown: GOAWAY on every connection, close when idle.
+    /// Graceful shutdown: no new connections, GOAWAY on every connection,
+    /// close when idle.
     pub fn shutdown(sv: *Server) void {
         sv.shutting_down = true;
+        sv.ep.stopAccepting();
         var it = sv.sessions;
         while (it) |se| {
             it = se.next;
@@ -783,6 +808,8 @@ pub const Server = struct {
         r.block.deinit(sv.alloc);
         r.scratch.deinit(sv.alloc);
         r.fields.deinit(sv.alloc);
+        r.trailers.deinit(sv.alloc);
+        sv.alloc.free(r.trailer_text);
         sv.alloc.destroy(r);
     }
 
@@ -793,10 +820,11 @@ pub const Server = struct {
             var block = r.block;
             var scratch = r.scratch;
             var fields = r.fields;
+            const trailers = r.trailers;
             block.clearRetainingCapacity();
             scratch.clearRetainingCapacity();
             fields.clearRetainingCapacity();
-            r.* = .{ .session = se, .stream = s, .block = block, .scratch = scratch, .fields = fields };
+            r.* = .{ .session = se, .stream = s, .block = block, .scratch = scratch, .fields = fields, .trailers = trailers };
             return r;
         }
         const r = sv.alloc.create(Request) catch return null;
@@ -805,7 +833,7 @@ pub const Server = struct {
     }
 
     fn freeRequest(sv: *Server, r: *Request) void {
-        if (sv.nfree >= 256 or r.block.capacity > 4096 or r.scratch.capacity > 8192) {
+        if (sv.nfree >= 256 or r.trailer_text.len != 0 or r.block.capacity > 4096 or r.scratch.capacity > 8192) {
             sv.destroyRequest(r);
             return;
         }

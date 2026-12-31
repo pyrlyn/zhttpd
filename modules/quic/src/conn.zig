@@ -70,7 +70,13 @@ pub const Config = struct {
     /// Bytes an application may buffer per stream before writes block.
     stream_send_buffer: usize = 64 * 1024,
     disable_migration: bool = false,
+    /// Answer a first Initial with a Retry, so that only clients that receive
+    /// at their address get a connection (RFC 9000 §8.1.2).
     retry: bool = false,
+    /// Secrets shared with the other endpoints of the server (null: random).
+    keys: ?@import("steering.zig").Keys = null,
+    /// This endpoint's number in the connection IDs it issues (`steering`).
+    owner: ?u8 = null,
     /// Error code for STOP_SENDING/RESET_STREAM when a stream is released
     /// with unfinished directions (H3_NO_ERROR by default).
     release_error_code: u64 = 0x100,
@@ -601,7 +607,7 @@ pub const Conn = struct {
             if (l.active) continue;
             var id: [cid_len]u8 = undefined;
             while (true) {
-                tls.random(&id);
+                c.ep.newCid(&id);
                 if (c.ep.lookup(&id) == null) break;
             }
             l.* = .{ .seq = c.local_seq, .cid = id, .token = c.ep.resetToken(&id), .active = true, .pending = c.local_seq > 0 };

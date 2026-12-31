@@ -10,6 +10,7 @@ pub const stream = @import("stream.zig");
 pub const tls = @import("tls.zig");
 pub const conn = @import("conn.zig");
 pub const endpoint = @import("endpoint.zig");
+pub const steering = @import("steering.zig");
 pub const udp = @import("udp.zig");
 pub const qpack = @import("qpack.zig");
 pub const h3 = @import("h3.zig");
@@ -24,6 +25,7 @@ test {
     _ = stream;
     _ = conn;
     _ = endpoint;
+    _ = steering;
     _ = udp;
     _ = qpack;
     _ = h3;
@@ -36,6 +38,8 @@ test "analyze all declarations" {
     std.testing.refAllDecls(conn.Stream);
     std.testing.refAllDecls(endpoint);
     std.testing.refAllDecls(endpoint.Endpoint);
+    std.testing.refAllDecls(steering);
+    std.testing.refAllDecls(steering.Mesh);
     std.testing.refAllDecls(udp);
     std.testing.refAllDecls(udp.Socket);
     std.testing.refAllDecls(h3);

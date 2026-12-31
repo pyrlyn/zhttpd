@@ -281,6 +281,8 @@ fn doReturn(conn: *Conn, code: u16, text: ?[]const u8) void {
     if (code == 301 or code == 302 or code == 303 or code == 307 or code == 308) {
         if (text) |t| return sendRedirect(conn, code, t);
     }
+    // 2xx would tell the client that its tunnel is open.
+    if (conn.stream_flags.connect and code / 100 == 2) return finalize(conn, 501);
     if (text) |t| {
         conn.ctx.status = code;
         const ctype = contentType(conn, conn.ctx.uri);
@@ -310,6 +312,9 @@ fn content(conn: *Conn) void {
 
 fn contentHandler(conn: *Conn) void {
     const lc = conn.ctx.conf;
+    // Any other handler would answer the tunnel request as a plain one. The
+    // page of an error that was already decided is fine.
+    if (conn.stream_flags.connect and lc.websocket == null and !conn.ctx.error_page_done) return finalize(conn, 501);
     if (lc.application != null) {
         conn.after_body = .application;
         conn.body_store = true;

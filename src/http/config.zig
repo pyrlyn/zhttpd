@@ -183,6 +183,8 @@ pub const Server = struct {
     tls: Tls = .{},
     http2: bool = false,
     http3: bool = true,
+    /// Prove a new HTTP/3 client's address with a Retry before any state is kept.
+    quic_retry: bool = false,
     client_header_timeout_ms: u32 = 60_000,
     merge_slashes: bool = true,
     file: []const u8,

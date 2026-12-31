@@ -23,6 +23,11 @@ pub const Listener = struct {
     listen: *const config.Listen,
     sni: ?*tls.SniTable = null,
     quic: ?*anyopaque = null,
+    /// Place among the QUIC endpoints of all workers; null when alone.
+    seat: ?multiplex.Seat = null,
+    inbox_tag: Tag align(8) = .{ .kind = .inbox },
+    /// The event loop watches `fd`.
+    watched: bool = false,
     pending: bool = false,
     worker: ?*Worker = null,
     /// Accepted sockets already carry the configured TCP_NODELAY.
@@ -210,6 +215,11 @@ pub const Worker = struct {
                 w.errlog(.emerg, "cannot watch listen socket", .{});
                 return;
             };
+            l.watched = true;
+            if (l.quic != null) if (l.seat) |seat| w.loop.addListen(seat.inbox(), @intFromPtr(&l.inbox_tag)) catch {
+                w.errlog(.emerg, "cannot watch HTTP/3 inbox", .{});
+                return;
+            };
         }
         var events: [512]loop_mod.Event = undefined;
         var last_sweep: i64 = w.now_ms;
@@ -219,8 +229,16 @@ pub const Worker = struct {
                 sig_reopen = false;
                 w.reopenLogs();
             }
-            if (sig_quit and !w.stopping) w.beginStop();
-            if (w.stopping and w.nconns == 0) break;
+            if (sig_quit) {
+                sig_quit = false;
+                if (w.stopping) w.assignQuicSockets() else w.beginStop();
+            }
+            if (w.stopping and w.nconns == 0) {
+                const busy = for (w.listeners) |*l| {
+                    if (multiplex.busyH3(l)) break true;
+                } else false;
+                if (!busy) break;
+            }
             var modern = false;
             var pending = w.posted_head != null;
             // QUIC listeners wait for their exact transport timers instead.
@@ -252,7 +270,10 @@ pub const Worker = struct {
                 tls.trimBufferPool();
             }
         }
-        for (w.listeners) |*l| multiplex.freeH3(l);
+        for (w.listeners) |*l| {
+            multiplex.freeH3(l);
+            if (w.stopping) closeListener(l);
+        }
         // close everything
         while (w.active) |cn| cn.close();
         w.bury();
@@ -263,18 +284,41 @@ pub const Worker = struct {
     fn beginStop(w: *Worker) void {
         w.stopping = true;
         for (w.listeners) |*l| {
-            multiplex.freeH3(l);
+            // The HTTP/3 connections of a listener share its socket: it stays
+            // open until they are done.
+            if (l.quic != null) {
+                multiplex.stopH3(l);
+                continue;
+            }
             w.loop.remove(l.fd);
-            net.close(l.fd);
+            closeListener(l);
         }
-        w.listeners = &.{};
+        w.assignQuicSockets();
         // idle keep-alive connections close now
         var it = w.active;
         while (it) |cn| {
             it = cn.next;
-            if ((cn.state == .read_head and cn.rlen == 0 and cn.requests > 0) or cn.state == .multiplexed) cn.close();
+            if (cn.state == .multiplexed) multiplex.stopH2(cn);
+            if (cn.state == .read_head and cn.rlen == 0 and cn.requests > 0) cn.close();
         }
         w.bury();
+    }
+
+    fn closeListener(l: *Listener) void {
+        if (l.fd >= 0) net.close(l.fd);
+        l.fd = -1;
+    }
+
+    /// A stopping worker leaves a QUIC socket to the newer worker that reads
+    /// it, or reads it itself when there is none (any more).
+    fn assignQuicSockets(w: *Worker) void {
+        for (w.listeners) |*l| {
+            if (l.quic == null) continue;
+            const read = if (l.seat) |seat| !seat.isHanded() else true;
+            if (read == l.watched) continue;
+            if (read) w.loop.addListen(l.fd, @intFromPtr(&l.tag)) catch continue else w.loop.remove(l.fd);
+            l.watched = read;
+        }
     }
 
     pub fn post(w: *Worker, cn: *Conn) void {
@@ -313,6 +357,10 @@ pub const Worker = struct {
             .listener => {
                 const l: *Listener = @alignCast(@fieldParentPtr("tag", tag));
                 if (l.quic != null) multiplex.driveH3(l) else w.acceptAll(l);
+            },
+            .inbox => {
+                const l: *Listener = @alignCast(@fieldParentPtr("inbox_tag", tag));
+                multiplex.driveInbox(l);
             },
             .client => {
                 const cn: *Conn = @alignCast(@fieldParentPtr("tag", tag));

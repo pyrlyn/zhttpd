@@ -4,6 +4,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const ep_mod = @import("endpoint.zig");
+const steering = @import("steering.zig");
 const Endpoint = ep_mod.Endpoint;
 const OutMsg = ep_mod.OutMsg;
 const Addr = ep_mod.Addr;
@@ -247,6 +248,18 @@ pub const Socket = struct {
             if (n < batch) break;
         }
         return total;
+    }
+
+    /// Processes datagrams other endpoints left in this endpoint's inbox, up
+    /// to `max`. Returns their number.
+    pub fn receiveForwarded(ep: *Endpoint, fd: c_int, max: usize) usize {
+        ep.updateClock();
+        var buf: steering.Buffer = undefined;
+        for (0..max) |n| {
+            const d = steering.take(fd, &buf) orelse return n;
+            _ = ep.recvForwarded(d.data, d.peer, d.local);
+        }
+        return max;
     }
 
     fn sendCb(ctx: ?*anyopaque, buf: []const u8, msgs: []const OutMsg) void {
