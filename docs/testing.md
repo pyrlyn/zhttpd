@@ -40,7 +40,7 @@ E2E subset and ACME/watcher details are in [[development|Development]].
 
 The E2E suite starts actual binaries and tests HTTP/1.1 fallback, h2 and aioquic
 HTTP/3 clients, multiplexing, cancellation, malformed requests, static/HEAD,
-large uploads, proxy, ACLs, limits, vhosts, reload and shutdown. It also tests
+large uploads, proxy, upstream choice, reuse and certificate checks, ACLs, limits, vhosts, reload and shutdown. It also tests
 all config adapters and module gates, log contents/escaping/USR1 reopening,
 all three WebSocket SDK examples with the same contract, FastCGI framing and a
 real WSGI app. ACME tests run the real pinned lego client against a local HTTPS

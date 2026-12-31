@@ -26,7 +26,7 @@ const Policies = struct {
     jwt_scope: ?[]const u8 = null,
     content_type: ?[]const u8 = null,
 };
-const Route = struct { path: ?[]const u8 = null, match: enum { prefix, exact } = .prefix, methods: []const []const u8 = &.{}, policies: Policies = .{}, response: ?[]const u8 = null, root: ?[]const u8 = null, proxy: ?[]const u8 = null, websocket: bool = false, fastcgi: ?[]const u8 = null, wsgi: ?[]const u8 = null, status: u16 = 200 };
+const Route = struct { path: ?[]const u8 = null, match: enum { prefix, exact } = .prefix, methods: []const []const u8 = &.{}, policies: Policies = .{}, response: ?[]const u8 = null, root: ?[]const u8 = null, proxy: ?[]const u8 = null, proxy_ca: ?[]const u8 = null, upstream_keepalive: ?u32 = null, websocket: bool = false, fastcgi: ?[]const u8 = null, wsgi: ?[]const u8 = null, status: u16 = 200 };
 const Native = struct {
     policies: Policies = .{},
     health_path: ?[]const u8 = null,
@@ -286,7 +286,7 @@ const Toml = struct {
                 } else return p.fail("unknown TLS setting {s}", .{key});
             } else if (std.mem.eql(u8, section, "http.routes")) {
                 const r = &result.native.routes.items[result.native.routes.items.len - 1];
-                if (std.mem.eql(u8, key, "path")) r.path = try p.string(v) else if (std.mem.eql(u8, key, "match")) r.match = std.meta.stringToEnum(@TypeOf(r.match), try p.string(v)) orelse return p.fail("route match must be prefix or exact", .{}) else if (std.mem.eql(u8, key, "response")) r.response = try p.string(v) else if (std.mem.eql(u8, key, "root")) r.root = try p.string(v) else if (std.mem.eql(u8, key, "proxy")) r.proxy = try p.string(v) else if (std.mem.eql(u8, key, "fastcgi")) r.fastcgi = try p.string(v) else if (std.mem.eql(u8, key, "wsgi")) r.wsgi = try p.string(v) else if (std.mem.eql(u8, key, "websocket")) r.websocket = try p.boolean(v) else if (std.mem.eql(u8, key, "status")) {
+                if (std.mem.eql(u8, key, "path")) r.path = try p.string(v) else if (std.mem.eql(u8, key, "match")) r.match = std.meta.stringToEnum(@TypeOf(r.match), try p.string(v)) orelse return p.fail("route match must be prefix or exact", .{}) else if (std.mem.eql(u8, key, "response")) r.response = try p.string(v) else if (std.mem.eql(u8, key, "root")) r.root = try p.string(v) else if (std.mem.eql(u8, key, "proxy")) r.proxy = try p.string(v) else if (std.mem.eql(u8, key, "proxy_ca")) r.proxy_ca = try p.string(v) else if (std.mem.eql(u8, key, "upstream_keepalive")) r.upstream_keepalive = try p.number(v) else if (std.mem.eql(u8, key, "fastcgi")) r.fastcgi = try p.string(v) else if (std.mem.eql(u8, key, "wsgi")) r.wsgi = try p.string(v) else if (std.mem.eql(u8, key, "websocket")) r.websocket = try p.boolean(v) else if (std.mem.eql(u8, key, "status")) {
                     const code = try p.number(v);
                     if (code < 200 or code > 599) return p.fail("route status must be 200..599", .{});
                     r.status = @intCast(code);
@@ -437,13 +437,23 @@ fn native(gpa: std.mem.Allocator, file: []const u8, root: []const u8, n: Native,
         fallback = fallback or (r.match == .prefix and std.mem.eql(u8, route_path, "/"));
         if (r.response) |text| loc.stmts = try b.a.dupe(C.Stmt, &.{.{ .ret = .{ .code = r.status, .text = try b.literal(text) } }});
         if (r.root) |path| loc.conf.root = try b.literal(try b.fullPath(root, path));
+        if (r.proxy_ca) |ca| {
+            if (r.proxy == null or !std.mem.startsWith(u8, r.proxy.?, "https://")) return b.fail(origin, "proxy_ca only applies to an https proxy", .{});
+            loc.conf.proxy_tls.ca_file = try b.fullPath(root, ca);
+        }
+        if (r.upstream_keepalive != null and r.proxy == null and r.fastcgi == null) return b.fail(origin, "upstream_keepalive only applies to proxy and fastcgi", .{});
         if (r.proxy) |url| try b.proxy(loc.conf, origin, url);
         if (r.websocket) loc.conf.websocket = .{};
         if (r.fastcgi orelse r.wsgi) |target| {
-            if (std.mem.indexOfScalar(u8, target, '/') != null) return b.fail(origin, "gateway requires host:port", .{});
-            try b.proxy(loc.conf, origin, target);
+            if (std.mem.cutPrefix(u8, target, "unix:")) |path| try b.proxyUnix(loc.conf, origin, if (path.len > 0) try b.fullPath(root, path) else "") else {
+                if (std.mem.indexOfScalar(u8, target, '/') != null) return b.fail(origin, "gateway requires host:port or unix:PATH", .{});
+                try b.proxy(loc.conf, origin, target);
+            }
             loc.conf.gateway = if (r.wsgi != null) .wsgi else .fastcgi;
+            // An application may bind a process to each connection, so this is asked for.
+            loc.conf.fastcgi_keep_conn = (r.upstream_keepalive orelse 0) > 0;
         }
+        if (r.upstream_keepalive) |count_idle| loc.conf.proxy.?.upstream.keepalive = count_idle;
     }
     if (n.root == null and !fallback) {
         const loc = try b.location(s, origin, "/");
@@ -493,6 +503,7 @@ pub fn load(gpa: std.mem.Allocator, file: []const u8, opts: Options, diag: *http
     errdefer support.destroy(gpa, cfg);
     if (opts.sources) |sources| {
         for (cfg.source_files) |path| try sources.observe(path, .file);
+        for (cfg.upstream_tls) |t| if (t.ca_file) |path| try sources.observe(path, .tls);
         for (cfg.servers) |srv| {
             if (srv.tls.certificate) |path| try sources.observe(path, .tls);
             if (srv.tls.certificate_key) |path| try sources.observe(path, .tls);
@@ -786,4 +797,42 @@ test "load balancer TOML validation and module gate" {
     try t.expectError(error.ConfigFailed, p.parse(base ++ lb ++ "threshold_percent=101\n"));
     try t.expectError(error.ConfigFailed, p.parse(base ++ "[load_balancer]\nenabled=true\n"));
     try t.expectError(error.ConfigFailed, p.parse(base ++ lb ++ "unknown=1\n"));
+}
+
+test "TOML upstream settings" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var d: http.diag.Diag = .{ .gpa = t.allocator };
+    defer d.deinit();
+    var p: Toml = .{ .a = arena.allocator(), .file = "config.toml", .diag = &d };
+    const base = "[server]\ncompatibility='self'\n[http]\nlisten='8080'\n[[http.routes]]\npath='/'\n";
+    const cases = [_]struct { route: []const u8, keepalive: ?u32, keep_conn: bool = false, path: ?[]const u8 = null, wrong: ?[]const u8 = null }{
+        .{ .route = "proxy='http://127.0.0.1:1'", .keepalive = 32 },
+        .{ .route = "proxy='127.0.0.1:1'\nupstream_keepalive=0", .keepalive = 0 },
+        .{ .route = "fastcgi='127.0.0.1:1'", .keepalive = 32 },
+        .{ .route = "fastcgi='unix:run/app.sock'\nupstream_keepalive=5", .keepalive = 5, .keep_conn = true, .path = "/srv/run/app.sock" },
+        .{ .route = "wsgi='unix:/run/app.sock'", .keepalive = 32, .path = "/run/app.sock" },
+        .{ .route = "fastcgi='/run/app.sock'", .keepalive = null, .wrong = "gateway requires host:port or unix:PATH" },
+        .{ .route = "fastcgi='unix:'", .keepalive = null, .wrong = "invalid Unix socket path" },
+        .{ .route = "wsgi='127.0.0.1:1'\nupstream_keepalive=1", .keepalive = null, .wrong = "upstream_keepalive only applies to proxy and fastcgi" },
+        .{ .route = "proxy='http://127.0.0.1:1'\nproxy_ca='ca.pem'", .keepalive = null, .wrong = "proxy_ca only applies to an https proxy" },
+        .{ .route = "proxy='ftp://127.0.0.1:1'", .keepalive = null, .wrong = "only http and https upstreams are supported" },
+    };
+    for (cases) |case| {
+        const parsed = try p.parse(try std.mem.concat(arena.allocator(), u8, &.{ base, case.route, "\n" }));
+        const result = native(t.allocator, "config.toml", "/srv", parsed.native, &d);
+        errdefer for (d.messages.items) |m| std.debug.print("got: {s}\n", .{m.text});
+        if (case.wrong) |message| {
+            try t.expectError(error.ConfigFailed, result);
+            try t.expect(d.has(message));
+            continue;
+        }
+        const cfg = try result;
+        defer support.destroy(t.allocator, cfg);
+        const lc = cfg.servers[0].locations[0].conf;
+        try t.expectEqual(case.keepalive.?, lc.proxy.?.upstream.keepalive);
+        try t.expectEqual(case.keep_conn, lc.fastcgi_keep_conn);
+        try t.expectEqualDeep(case.path, if (lc.proxy.?.upstream.peers[0].path) |path| @as([]const u8, path) else null);
+    }
 }

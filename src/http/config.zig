@@ -16,11 +16,77 @@ pub const LogFormat = @import("logging").Format;
 pub const AccessLog = @import("logging").AccessLog;
 pub const Expires = union(enum) { epoch, max, offset: i64, modified: i64 };
 
+const Link = @import("../server/upstream.zig").Link;
+
+/// One server of an upstream: its settings, then the state each worker keeps for itself.
+pub const Peer = struct {
+    addr: Addr = .{},
+    /// Path of a Unix socket, used instead of `addr`.
+    path: ?[:0]const u8 = null,
+    weight: u32 = 1,
+    /// Failed attempts within `fail_timeout_ms` that take the server out for that long; 0 never does.
+    max_fails: u32 = 1,
+    fail_timeout_ms: u32 = 10_000,
+    /// Requests in progress per worker; 0 is unlimited.
+    max_conns: u32 = 0,
+    backup: bool = false,
+    down: bool = false,
+
+    current_weight: i64 = 0,
+    effective_weight: u32 = 1,
+    fails: u32 = 0,
+    failed_ms: i64 = 0,
+    checked_ms: i64 = 0,
+    active: u32 = 0,
+};
+
 pub const Upstream = struct {
     name: []const u8,
-    addrs: []Addr,
-    rr: usize = 0,
+    peers: []Peer,
+    /// Idle connections each worker keeps open; 0 closes every connection after its request.
+    keepalive: u32 = 32,
+    keepalive_requests: u32 = 1000,
+    keepalive_timeout_ms: u32 = 60_000,
+    /// Age after which a connection is not used again.
+    keepalive_time_ms: u32 = 3_600_000,
+
+    // Kept by each worker for itself.
+    idle: ?*Link = null,
+    idle_count: u32 = 0,
+    /// The worker sweeps this upstream's idle connections.
+    pooled: bool = false,
 };
+
+/// How connections to an `https://` upstream are set up; shared by the routes with equal settings.
+pub const UpstreamTls = struct {
+    verify: bool = true,
+    /// Send the server name (SNI).
+    server_name: bool = true,
+    /// Trusted certificates; null is the system's.
+    ca_file: ?[]const u8 = null,
+    /// Made by each worker.
+    ctx: ?*@import("../server/tls.zig").SSL_CTX = null,
+};
+
+pub const unix_path_max = @import("../server/net.zig").unix_path_max;
+
+/// The set of `cfg` that equals `settings`, added if it is new.
+pub fn shareUpstreamTls(cfg: *Config, a: std.mem.Allocator, settings: UpstreamTls) error{OutOfMemory}!*UpstreamTls {
+    for (cfg.upstream_tls) |t| {
+        const same_ca = if (t.ca_file) |x| if (settings.ca_file) |y| std.mem.eql(u8, x, y) else false else settings.ca_file == null;
+        if (same_ca and t.verify == settings.verify and t.server_name == settings.server_name) return t;
+    }
+    const all = try a.alloc(*UpstreamTls, cfg.upstream_tls.len + 1);
+    @memcpy(all[0..cfg.upstream_tls.len], cfg.upstream_tls);
+    const added = try a.create(UpstreamTls);
+    added.* = settings;
+    all[cfg.upstream_tls.len] = added;
+    cfg.upstream_tls = all;
+    return added;
+}
+
+/// Which failures of an attempt move the request to another server (`proxy_next_upstream`).
+pub const NextUpstream = struct { @"error": bool = true, timeout: bool = true, non_idempotent: bool = false };
 
 pub const Proxy = struct {
     upstream: *Upstream,
@@ -32,6 +98,8 @@ pub const Proxy = struct {
     /// `proxy_pass http://$var...`: host[:port] evaluated per request; it must name an
     /// `upstream` block or be a literal IP[:port] (zhttpd has no runtime DNS resolver).
     dyn_host: ?Expr = null,
+    /// Set for `https://`.
+    tls: ?*UpstreamTls = null,
 };
 
 pub const CondKind = enum { truthy, eq, ne, re, file_f, file_d, file_e, file_x };
@@ -95,6 +163,12 @@ pub const LocConf = struct {
     proxy_pass_request_headers: bool = true,
     proxy_intercept_errors: bool = false,
     proxy_connect_timeout_ms: u32 = 60_000,
+    proxy_next_upstream: NextUpstream = .{},
+    proxy_tls: UpstreamTls = .{},
+    /// Name that the upstream's certificate must have; null is the host of `proxy_pass`.
+    proxy_tls_name: ?Expr = null,
+    /// Ask the FastCGI server to keep the connection. It may bind one of its processes to it.
+    fastcgi_keep_conn: bool = false,
     proxy_read_timeout_ms: u32 = 60_000,
     proxy_send_timeout_ms: u32 = 60_000,
     unsupported_handler: ?[]const u8 = null, // fastcgi_pass etc: answer 502
@@ -284,6 +358,7 @@ pub const Config = struct {
     servers: []*Server = &.{},
     listens: []Listen = &.{},
     upstreams: []*Upstream = &.{},
+    upstream_tls: []*UpstreamTls = &.{},
     maps: []Map = &.{},
     log_formats: []*LogFormat = &.{},
     /// largest open_file_cache max= anywhere in the config (per-worker cache size)

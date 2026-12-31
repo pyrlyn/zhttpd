@@ -25,7 +25,7 @@ and the HTTP codecs, HTTP/2 over TLS and HTTP/3 over QUIC. It runs on macOS (kqu
 | Area | State |
 | --- | --- |
 | Static files, `try_files`, rewrites, access rules, ranges, conditional requests | Implemented; see [[nginx-configuration]] |
-| HTTP reverse proxy | Implemented, one upstream connection per request; see [[nginx-configuration#HTTP reverse proxy]] |
+| HTTP reverse proxy | Implemented, with weighted upstreams, connection reuse, HTTPS and Unix sockets; see [[nginx-configuration#HTTP reverse proxy]] |
 | FastCGI and WSGI gateways | Implemented; WSGI runs in a separate Python process reached over FastCGI |
 | TLS | OpenSSL 3.5+ by default; AWS-LC is an optional backend for HTTP/1.x builds |
 | HTTP/2 | Over TLS through nghttp2; h2c and Upgrade are not implemented ([[http2-http3]]) |

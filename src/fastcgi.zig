@@ -1,4 +1,4 @@
-//! FastCGI v1 responder codec. One request (id 1) per transport connection.
+//! FastCGI v1 responder codec. Requests on one connection follow each other, all with id 1.
 const std = @import("std");
 pub const Param = struct { name: []const u8, value: []const u8 };
 fn length(a: std.mem.Allocator, out: *std.ArrayList(u8), size: usize) !void {
@@ -18,10 +18,11 @@ pub fn record(a: std.mem.Allocator, out: *std.ArrayList(u8), kind: u8, data: []c
         if (rest.len == 0) break;
     }
 }
-pub fn encode(a: std.mem.Allocator, params: []const Param, body: []const u8) ![]u8 {
+/// `keep_conn` asks the application to leave the connection open after the request.
+pub fn encode(a: std.mem.Allocator, params: []const Param, body: []const u8, keep_conn: bool) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
-    try record(a, &out, 1, &.{ 0, 1, 0, 0, 0, 0, 0, 0 }); // responder, no KEEP_CONN
+    try record(a, &out, 1, &.{ 0, 1, @intFromBool(keep_conn), 0, 0, 0, 0, 0 }); // responder
     var env: std.ArrayList(u8) = .empty;
     defer env.deinit(a);
     for (params) |p| {
@@ -126,4 +127,12 @@ test "END_REQUEST without an empty STDOUT record ends the response" {
     const r = try d.feed(wire.items, &out);
     try std.testing.expect(d.done);
     try std.testing.expectEqualStrings("hello", out[0..r.produced]);
+}
+test "a request asks to keep the connection only when told to" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |keep| {
+        const wire = try encode(a, &.{}, "", keep);
+        defer a.free(wire);
+        try std.testing.expectEqualSlices(u8, &.{ 0, 1, @intFromBool(keep) }, wire[8..11]);
+    }
 }

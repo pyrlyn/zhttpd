@@ -1,14 +1,14 @@
-//! Minimal reverse proxy: HTTP/1.0 or 1.1 to the upstream, one connection per request
-//! (`Connection: close`), response streamed back with nginx-like header handling.
+//! Reverse proxy: HTTP/1.0 or 1.1 and FastCGI to the upstream, response streamed back with
+//! nginx-like header handling. `upstream.zig` chooses the server and keeps its connections.
 //!
 //! Buffers: the upstream request head is built in the per-request arena; upstream
 //! response bytes are read straight into the connection's write buffer and forwarded
 //! from there (re-chunked for HTTP/1.1 clients when the length is unknown).
 const std = @import("std");
-const c = std.c;
 const config = @import("../http/config.zig");
-const Addr = @import("../http/addr.zig").Addr;
 const net = @import("net.zig");
+const tls = @import("tls.zig");
+const upstream = @import("upstream.zig");
 const vars = @import("vars.zig");
 const handler = @import("handler.zig");
 const request = @import("../http/request.zig");
@@ -16,7 +16,7 @@ const conn_mod = @import("conn.zig");
 const Conn = conn_mod.Conn;
 const fastcgi = @import("fastcgi.zig");
 
-pub const Phase = enum { idle, connecting, sending, reading_head, streaming };
+pub const Phase = enum { idle, connecting, handshaking, sending, reading_head, streaming };
 const Framing = enum { none, length, chunked, close };
 
 pub const Upstream = struct {
@@ -26,13 +26,15 @@ pub const Upstream = struct {
     fcgi_buffer: [8192]u8 = undefined,
     fcgi_pos: usize = 0,
     fcgi_len: usize = 0,
-    fd: c_int = -1,
+    link: ?*upstream.Link = null,
+    /// Kept after its connection closed, for the log lines that follow.
+    peer: ?*config.Peer = null,
     phase: Phase = .idle,
     writable: bool = false,
-    // Counts up to the upstream's address count, which the configuration does not bound.
-    tries: usize = 0,
-    first_addr: usize = 0,
-    addr: Addr = .{},
+    tried: std.DynamicBitSetUnmanaged = .{},
+    /// Take no idle connection: one was found closed.
+    fresh: bool = false,
+    purpose: upstream.Purpose = .{},
     req_head: []const u8 = "",
     head_off: usize = 0,
     body_off: usize = 0,
@@ -44,29 +46,38 @@ pub const Upstream = struct {
     eof: bool = false,
     finished: bool = false,
     head_sent: bool = false,
+    /// The request allows the connection to serve another one afterwards.
+    keep: bool = false,
+    /// Nothing in the response so far forbids that either.
+    reusable: bool = false,
     size_line: [20]u8 = undefined,
     ups: ?*config.Upstream = null,
-    dyn: config.Upstream = .{ .name = "", .addrs = &.{} },
-    dyn_addr: [1]Addr = undefined,
-    addr_text: [64]u8 = undefined,
+    dyn: config.Upstream = .{ .name = "", .peers = &.{}, .keepalive = 0 },
+    dyn_peer: [1]config.Peer = undefined,
+    addr_text: [net.unix_path_max + 8]u8 = undefined,
 };
 
 pub fn release(conn: *Conn) void {
     if (conn.data == null) return;
-    disconnect(conn);
+    disconnect(conn, false);
     if (conn.up.request_owned) |bytes| {
         conn.w.gpa.free(bytes);
         conn.up.request_owned = null;
     }
 }
-fn disconnect(conn: *Conn) void {
+fn disconnect(conn: *Conn, reusable: bool) void {
     const up = conn.up;
-    if (up.fd >= 0) {
-        conn.w.loop.remove(up.fd);
-        net.close(up.fd);
-        up.fd = -1;
-    }
+    if (up.link) |link| upstream.release(conn.w, link, reusable);
+    up.link = null;
     up.phase = .idle;
+}
+
+/// The whole response has been read: the next request may use the connection, unless
+/// something is left on it that belongs to no response.
+fn complete(conn: *Conn) void {
+    const up = conn.up;
+    if (up.peer) |peer| upstream.succeeded(peer);
+    disconnect(conn, up.keep and if (up.fcgi) up.fcgi_decoder.done and up.fcgi_pos == up.fcgi_len else up.reusable);
 }
 
 /// Called once the request body (if any) is in memory.
@@ -79,17 +90,39 @@ pub fn start(conn: *Conn) void {
     if (p.dyn_host) |dh| {
         if (!resolveDynamic(conn, dh)) return;
     }
-    conn.up.fcgi = lc.gateway != .http;
-    conn.up.req_head = (if (conn.up.fcgi) fastcgi.request(conn) else buildRequest(conn, p)) catch {
-        handler.finalize(conn, 500);
-        conn.bodyDone();
-        return;
-    };
-    conn.up.request_owned = @constCast(conn.up.req_head);
-    const ups = conn.up.ups.?;
-    conn.up.first_addr = ups.rr;
-    ups.rr +%= 1;
+    const up = conn.up;
+    up.fcgi = lc.gateway != .http;
+    const pooled = up.ups.?.keepalive > 0;
+    up.keep = pooled and if (up.fcgi) lc.gateway == .fastcgi and lc.fastcgi_keep_conn else keepsHttp(conn, lc);
+    up.purpose = .{ .fastcgi = up.fcgi, .tls = p.tls };
+    if (p.tls != null) up.purpose.tls_name = tlsName(conn, p) catch return refuse(conn, 500);
+    up.tried = std.DynamicBitSetUnmanaged.initEmpty(conn.arena(), up.ups.?.peers.len) catch return refuse(conn, 500);
+    up.req_head = (if (conn.up.fcgi) fastcgi.request(conn) else buildRequest(conn, p)) catch return refuse(conn, 500);
+    up.request_owned = @constCast(up.req_head);
     connectNext(conn);
+}
+
+fn refuse(conn: *Conn, status: u16) void {
+    handler.finalize(conn, status);
+    conn.bodyDone();
+}
+
+/// Whether the request asks the server for a connection that outlives it.
+fn keepsHttp(conn: *Conn, lc: *const config.LocConf) bool {
+    if (!lc.proxy_http_11) return false;
+    for (lc.proxy_set_headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "connection")) {
+        const value = vars.eval(conn.arena(), conn.ctx, h.value) catch return false;
+        if (value.len > 0 and !std.ascii.eqlIgnoreCase(value, "keep-alive")) return false;
+    };
+    return true;
+}
+
+/// `proxy_ssl_name`, or the host of `proxy_pass` without port and brackets.
+fn tlsName(conn: *Conn, p: config.Proxy) ![]const u8 {
+    if (conn.ctx.conf.proxy_tls_name) |name| return vars.eval(conn.arena(), conn.ctx, name);
+    const host = if (conn.ctx.proxy_host.len > 0) conn.ctx.proxy_host else p.host;
+    if (host.len > 0 and host[0] == '[') return host[1 .. std.mem.indexOfScalar(u8, host, ']') orelse host.len];
+    return host[0 .. std.mem.lastIndexOfScalar(u8, host, ':') orelse host.len];
 }
 
 /// `proxy_pass http://$var`: the value must name an upstream block or be IP[:port].
@@ -101,13 +134,14 @@ fn resolveDynamic(conn: *Conn, dh: @import("expression").Expr) bool {
         return true;
     };
     const addr_mod = @import("../http/addr.zig");
-    if (addr_mod.parseHostPort(hostport, 80)) |hp| {
+    const default_port = conn.ctx.conf.proxy.?.port;
+    if (addr_mod.parseHostPort(hostport, default_port)) |hp| {
         const literal = std.mem.eql(u8, hp.host, "localhost") or addr_mod.parseIp4(hp.host) != null or (hp.host.len > 0 and hp.host[0] == '[');
         if (literal) {
-            conn.up.dyn_addr[0] = hp.addr;
-            conn.up.dyn = .{ .name = hostport, .addrs = &conn.up.dyn_addr };
+            conn.up.dyn_peer[0] = .{ .addr = hp.addr };
+            conn.up.dyn = .{ .name = hostport, .peers = &conn.up.dyn_peer, .keepalive = 0 };
             conn.up.ups = &conn.up.dyn;
-            conn.ctx.proxy_host = if (std.mem.endsWith(u8, hostport, ":80")) hostport[0 .. hostport.len - 3] else hostport;
+            conn.ctx.proxy_host = if (hp.addr.port == default_port) hp.host else hostport;
             return true;
         }
     }
@@ -119,37 +153,77 @@ fn resolveDynamic(conn: *Conn, dh: @import("expression").Expr) bool {
 
 fn connectNext(conn: *Conn) void {
     const up = conn.up;
-    const ups = up.ups.?;
-    while (up.tries < ups.addrs.len) {
-        const a = ups.addrs[(up.first_addr + up.tries) % ups.addrs.len];
-        up.tries += 1;
-        up.addr = a;
+    while (upstream.pick(up.ups.?, &up.tried, conn.w.now_ms)) |peer| {
+        up.peer = peer;
+        conn.ctx.upstream_addr = upstream.formatPeer(peer, &up.addr_text);
         var e: c_int = 0;
-        const fd = net.connectStart(a, &e) orelse {
+        const link = upstream.open(conn, up.ups.?, peer, up.purpose, up.fresh, &e) orelse {
             logUpstreamError(conn, "connect() failed", e);
+            upstream.failed(peer, conn.w.now_ms);
             continue;
         };
-        conn.w.loop.add(fd, @intFromPtr(&conn.up_tag)) catch {
-            net.close(fd);
-            continue;
-        };
-        up.fd = fd;
-        up.phase = .connecting;
+        up.link = link;
         up.writable = false;
         up.head_off = 0;
         up.body_off = 0;
         up.rlen = 0;
-        conn.deadline = conn.w.now_ms + conn.ctx.conf.proxy_connect_timeout_ms;
-        var ab: [48]u8 = undefined;
-        conn.ctx.upstream_addr = std.fmt.bufPrint(&up.addr_text, "{s}:{d}", .{ a.formatIp(&ab), a.port }) catch "";
+        if (up.fcgi) {
+            up.fcgi_decoder = .{};
+            up.fcgi_pos = 0;
+            up.fcgi_len = 0;
+        }
+        if (link.reused()) {
+            up.phase = .sending;
+            conn.deadline = conn.w.now_ms + conn.ctx.conf.proxy_send_timeout_ms;
+        } else {
+            up.phase = .connecting;
+            conn.deadline = conn.w.now_ms + conn.ctx.conf.proxy_connect_timeout_ms;
+        }
         return;
     }
+    if (up.peer == null) conn.w.errlog(.err, "no live upstreams while connecting to upstream", .{});
     fail(conn, 502);
 }
 
+const Failure = enum { @"error", timeout };
+
+/// An attempt failed before any part of its response: tries another server where
+/// `proxy_next_upstream` lets it, else answers 502 or 504.
+fn attemptFailed(conn: *Conn, how: Failure) void {
+    const up = conn.up;
+    const allowed = conn.ctx.conf.proxy_next_upstream;
+    const link = up.link.?;
+    // An idle connection may close just as it is used. That says nothing about the server,
+    // so it is tried again.
+    const stale = how == .@"error" and link.reused();
+    if (stale) {
+        up.fresh = true;
+        up.tried.unset(link.peer - link.upstream.peers.ptr);
+    } else upstream.failed(link.peer, conn.w.now_ms);
+    disconnect(conn, false);
+    const repeatable = up.head_off == 0 or allowed.non_idempotent or idempotent(conn);
+    const next = repeatable and (stale or switch (how) {
+        .@"error" => allowed.@"error",
+        .timeout => allowed.timeout,
+    });
+    if (next and (stale or untried(up))) return connectNext(conn);
+    fail(conn, if (how == .timeout) 504 else 502);
+}
+
+fn untried(up: *const Upstream) bool {
+    return up.tried.count() < up.tried.capacity();
+}
+
+/// Repeating the request has the same effect as sending it once (RFC 9110, 9.2.2).
+fn idempotent(conn: *const Conn) bool {
+    return switch (conn.req.method) {
+        .GET, .HEAD, .PUT, .DELETE, .OPTIONS => true,
+        else => false,
+    };
+}
+
 fn logUpstreamError(conn: *Conn, what: []const u8, e: c_int) void {
-    var ab: [48]u8 = undefined;
-    conn.w.errlog(.err, "{s} ({d}: {s}) while connecting to upstream, upstream: \"http://{s}:{d}\"", .{ what, e, @import("../os.zig").strerror(e), conn.up.addr.formatIp(&ab), conn.up.addr.port });
+    conn.w.errlog(.err, "{s} ({d}: {s}) while connecting to upstream", .{ what, e, @import("../os.zig").strerror(e) });
 }
 
 fn fail(conn: *Conn, status: u16) void {
@@ -174,6 +248,7 @@ pub fn onTimeout(conn: *Conn) void {
     const up = conn.up;
     conn.w.errlog(.err, "upstream timed out (60: Operation timed out) while {s}", .{switch (up.phase) {
         .connecting => "connecting to upstream",
+        .handshaking => "SSL handshaking to upstream",
         .sending => "sending request to upstream",
         else => "reading response header from upstream",
     }});
@@ -183,7 +258,7 @@ pub fn onTimeout(conn: *Conn) void {
         conn.finishRequest();
         return;
     }
-    fail(conn, 504);
+    if (up.link != null) attemptFailed(conn, .timeout) else fail(conn, 504);
     conn.drive();
 }
 
@@ -194,38 +269,41 @@ pub fn drive(conn: *Conn) bool {
     while (true) switch (up.phase) {
         .idle => return false,
         .connecting => {
+            const link = up.link.?;
             if (!up.writable) return false;
-            const e = net.soError(up.fd);
+            const e = net.soError(link.fd);
             if (e != 0) {
                 logUpstreamError(conn, "connect() failed", e);
-                disconnect(conn);
-                connectNext(conn);
+                attemptFailed(conn, .@"error");
                 // an error_page may have started another location's upstream
                 if (conn.state != .proxy or conn.ctx.conf != lc) return true;
                 continue;
             }
-            // The tag is shared by every attempt, so a queued event of the
-            // previous, already closed socket can land here mid-connect.
-            if (!net.connected(up.fd)) {
+            if (!net.connected(link.fd)) {
                 up.writable = false;
                 return false;
             }
-            up.phase = .sending;
-            conn.deadline = conn.w.now_ms + lc.proxy_send_timeout_ms;
+            up.phase = if (link.ssl != null) .handshaking else .sending;
+            if (link.ssl == null) conn.deadline = conn.w.now_ms + lc.proxy_send_timeout_ms;
+        },
+        .handshaking => if (!tls.enabled) unreachable else switch (tls.upstreamHandshake(up.link.?.ssl.?)) {
+            .ok => {
+                up.phase = .sending;
+                conn.deadline = conn.w.now_ms + lc.proxy_send_timeout_ms;
+            },
+            .want_read, .want_write => return false,
+            .eof, .err => {
+                var buf: [256]u8 = undefined;
+                conn.w.errlog(.err, "SSL handshake with \"{s}\" failed ({s}) while SSL handshaking to upstream", .{ up.purpose.tls_name, tls.handshakeError(up.link.?.ssl.?, &buf) });
+                attemptFailed(conn, .@"error");
+                if (conn.state != .proxy or conn.ctx.conf != lc) return true;
+            },
         },
         .sending => {
+            const link = up.link.?;
             const body = if (up.fcgi) "" else conn.body.items;
             while (up.head_off < up.req_head.len or up.body_off < body.len) {
-                const r = if (up.head_off < up.req_head.len and body.len > 0) blk: {
-                    const iov = [_]c.iovec_const{
-                        .{ .base = up.req_head.ptr + up.head_off, .len = up.req_head.len - up.head_off },
-                        .{ .base = body.ptr, .len = body.len },
-                    };
-                    break :blk net.writev(up.fd, &iov);
-                } else if (up.head_off < up.req_head.len)
-                    net.write(up.fd, up.req_head[up.head_off..])
-                else
-                    net.write(up.fd, body[up.body_off..]);
+                const r = if (up.head_off < up.req_head.len) link.write2(up.req_head[up.head_off..], body) else link.write(body[up.body_off..]);
                 switch (r) {
                     .ok => |n0| {
                         var n = n0;
@@ -237,8 +315,7 @@ pub fn drive(conn: *Conn) bool {
                     .again => return false,
                     .eof, .err => {
                         logUpstreamError(conn, "writev() failed", net.errno());
-                        disconnect(conn);
-                        connectNext(conn);
+                        attemptFailed(conn, .@"error");
                         if (conn.state != .proxy or conn.ctx.conf != lc) return true;
                         break;
                     },
@@ -254,17 +331,21 @@ pub fn drive(conn: *Conn) bool {
                 .again => return false,
                 .eof, .err => {
                     conn.w.errlog(.err, "upstream prematurely closed connection while reading response header from upstream", .{});
-                    fail(conn, 502);
-                    return true;
+                    // Part of a response shows that the request was handled.
+                    if (up.rlen == 0) attemptFailed(conn, .@"error") else fail(conn, 502);
+                    if (conn.state != .proxy or conn.ctx.conf != lc) return true;
+                    continue;
                 },
             }
-            switch (parseResponseHead(conn)) {
+            while (true) switch (parseResponseHead(conn)) {
+                .interim => {},
                 .incomplete => {
                     if (up.rlen == conn.wbuf.len) {
                         conn.w.errlog(.err, "upstream sent too big header while reading response header from upstream", .{});
                         fail(conn, 502);
                         return true;
                     }
+                    break;
                 },
                 .bad => {
                     conn.w.errlog(.err, "upstream sent invalid header while reading response header from upstream", .{});
@@ -275,8 +356,9 @@ pub fn drive(conn: *Conn) bool {
                 .ok => {
                     up.phase = .streaming;
                     up.head_sent = true;
+                    break;
                 },
-            }
+            };
         },
         .streaming => {
             switch (conn.flush()) {
@@ -290,6 +372,7 @@ pub fn drive(conn: *Conn) bool {
                 },
             }
             if (up.finished) {
+                complete(conn);
                 release(conn);
                 conn.response_complete = true;
                 conn.finishRequest();
@@ -325,7 +408,7 @@ pub fn drive(conn: *Conn) bool {
 }
 
 fn readUpstream(conn: *Conn, buf: []u8) net.Io {
-    return if (conn.up.fcgi) fastcgi.read(conn, buf) else net.read(conn.up.fd, buf);
+    return if (conn.up.fcgi) fastcgi.read(conn, buf) else conn.up.link.?.read(buf);
 }
 
 /// Queue `data` (in wbuf) for the client according to the framing.
@@ -339,7 +422,10 @@ fn forward(conn: *Conn, data_in: []u8) void {
             return;
         },
         .length => {
-            if (data.len > up.remaining) data = data[0..@intCast(up.remaining)];
+            if (data.len > up.remaining) {
+                data = data[0..@intCast(up.remaining)];
+                up.reusable = false;
+            }
             up.remaining -= data.len;
             if (up.remaining == 0 and !up.fcgi) up.finished = true;
         },
@@ -351,6 +437,7 @@ fn forward(conn: *Conn, data_in: []u8) void {
                 conn.setOutput(&.{});
                 return;
             };
+            if (r.consumed < data.len) up.reusable = false;
             data = data[0..r.produced];
             if (up.decoder.isDone()) up.finished = true;
         },
@@ -373,7 +460,7 @@ fn finishStream(conn: *Conn) void {
     if (up.rechunk) conn.setOutput(&.{"0\r\n\r\n"}) else conn.setOutput(&.{});
 }
 
-const HeadResult = enum { incomplete, bad, ok, intercepted };
+const HeadResult = enum { incomplete, bad, ok, intercepted, interim };
 
 fn parseResponseHead(conn: *Conn) HeadResult {
     const up = conn.up;
@@ -403,7 +490,14 @@ fn parseResponseHead(conn: *Conn) HeadResult {
         if (!std.mem.startsWith(u8, sl, "HTTP/1.") or sl.len < 12 or !std.ascii.isDigit(sl[7]) or sl[8] != ' ' or (sl.len > 12 and sl[12] != ' ')) return .bad;
         status = request.parseDecimal(u16, sl[9..12]) orelse return .bad;
         if (status < 100 or status > 599) return .bad;
+        // "100 Continue" and the like precede the response; the client did not ask for them.
+        if (status < 200 and status != 101) {
+            std.mem.copyForwards(u8, conn.wbuf[0 .. up.rlen - end], conn.wbuf[end..up.rlen]);
+            up.rlen -= end;
+            return .interim;
+        }
     }
+    up.reusable = !up.fcgi and sl[7] == '1' and status != 101;
     conn.ctx.upstream_status = status;
 
     const lc = conn.ctx.conf;
@@ -439,8 +533,10 @@ fn parseResponseHead(conn: *Conn) HeadResult {
         }
         if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
             if (std.ascii.findIgnoreCase(value, "chunked") != null) chunked = true;
+            if (!std.ascii.eqlIgnoreCase(value, "chunked")) up.reusable = false;
             continue;
         }
+        if (std.ascii.eqlIgnoreCase(name, "connection") and !std.ascii.eqlIgnoreCase(value, "keep-alive")) up.reusable = false;
         if (hidden(name, lc)) continue;
         hdrs.print(a, "{s}: {s}\r\n", .{ name, value }) catch return .bad;
     }
@@ -455,6 +551,8 @@ fn parseResponseHead(conn: *Conn) HeadResult {
         up_.framing = .length;
         up_.remaining = l;
     } else up_.framing = .close;
+    // Two lengths may be read differently by the server and by us.
+    if (up_.framing == .close or (chunked and length != null)) up.reusable = false;
 
     const known_len = up_.framing == .length;
     if (!known_len and !no_body) {
@@ -477,6 +575,7 @@ fn parseResponseHead(conn: *Conn) HeadResult {
     const leftover = conn.wbuf[end..up.rlen];
     if (up_.framing == .none) {
         up_.finished = true;
+        if (leftover.len > 0) up.reusable = false;
         conn.setOutput(&.{client_head});
         return .ok;
     }
@@ -544,9 +643,8 @@ fn buildRequest(conn: *Conn, p: config.Proxy) ![]const u8 {
         if (std.ascii.eqlIgnoreCase(h.name, "host")) set_host = true;
         if (std.ascii.eqlIgnoreCase(h.name, "connection")) set_conn = true;
     }
-    // nginx 1.30 defaults: Host $proxy_host; Connection "" (not sent). zhttpd never reuses
-    // upstream connections, it closes them after each response.
-    _ = &set_conn;
+    // nginx 1.30 defaults: Host $proxy_host; no Connection, unless the connection ends here.
+    if (!conn.up.keep and !set_conn and lc.proxy_http_11) try out.appendSlice(gpa, "Connection: close\r\n");
     if (!set_host) try out.print(gpa, "Host: {s}\r\n", .{if (ctx.proxy_host.len > 0) ctx.proxy_host else p.host});
     for (lc.proxy_set_headers) |h| {
         const v = try vars.eval(a, ctx, h.value);
@@ -589,7 +687,7 @@ pub fn escapedConcat(a: std.mem.Allocator, prefix: []const u8, decoded: []const 
     return out.items;
 }
 
-test "parseResponseHead rejects conflicting Content-Length, bad status lines, and invalid headers" {
+test "parseResponseHead rejects bad responses and tells which leave the connection usable" {
     const t = std.testing;
     const Worker = @import("worker.zig").Worker;
     var w: Worker = undefined;
@@ -644,4 +742,30 @@ test "parseResponseHead rejects conflicting Content-Length, bad status lines, an
     for (bad_http) |raw| try t.expectEqual(HeadResult.bad, run(&cn, &srv, &cfg, false, raw));
     try t.expectEqual(HeadResult.bad, run(&cn, &srv, &cfg, true, "Status: 2_0 OK\r\n\r\n"));
     try t.expectEqual(HeadResult.ok, run(&cn, &srv, &cfg, false, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"));
+
+    // Interim responses are taken out, and what follows them is kept.
+    try t.expectEqual(HeadResult.interim, run(&cn, &srv, &cfg, false, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+    try t.expectEqual(HeadResult.ok, parseResponseHead(&cn));
+
+    // Only a response with a certain end leaves the connection usable.
+    const kept = [_]struct { bool, []const u8 }{
+        .{ true, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello" },
+        .{ true, "HTTP/1.1 200 OK\r\nConnection: Keep-Alive\r\nContent-Length: 0\r\n\r\n" },
+        .{ true, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" },
+        .{ true, "HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n" },
+        .{ false, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello!" },
+        .{ false, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\nx" },
+        .{ false, "HTTP/1.1 204 No Content\r\n\r\nx" },
+        .{ false, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nx" },
+        .{ false, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n" },
+        .{ false, "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n" },
+        .{ false, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" },
+        .{ false, "HTTP/1.1 101 Switching Protocols\r\n\r\n" },
+        .{ false, "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n" },
+        .{ false, "HTTP/1.1 200 OK\r\n\r\nhello" },
+    };
+    for (kept) |case| {
+        try t.expectEqual(HeadResult.ok, run(&cn, &srv, &cfg, false, case[1]));
+        try t.expectEqual(case[0], cn.up.reusable);
+    }
 }
