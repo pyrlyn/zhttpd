@@ -508,12 +508,14 @@ websocket = true
 
 | Field | Value and behaviour |
 | --- | --- |
-| `http.listen` | Required IP/localhost/wildcard and port; IPv6 as `[::1]:8080` |
+| `http.listen` | Required IP/localhost/wildcard and port, or an array of them; IPv6 as `[::1]:8080` |
+| `http.server_names` | Names this server answers for; see [[#Several servers and addresses]] |
 | `http.root` | Static-file root; URI `/assets/a.css` looks up `ROOT/assets/a.css` |
 | `http.response` | Fallback 200 response text; incompatible with `http.root` and a prefix route `/` |
 | `http.index` | Index file name; default `index.html` |
 | `http.http2` | HTTP/2 over TLS and ALPN; default false |
-| `http.http3` | Extra QUIC/UDP listener on the same address and port; default false |
+| `http.http3` | Extra QUIC/UDP listener on the same addresses and ports; default false |
+| `http.alt_svc` | `true` tells clients about HTTP/3, a string sets the header value; default false |
 | `http.max_body_size` | Maximum request body size in bytes; default 1048576; 0 removes the limit |
 | `http.keepalive_timeout_ms` | Keep-alive and idle WebSocket timeout; default 75000 |
 | `routes.path` | Required path, starting with `/` |
@@ -523,8 +525,66 @@ websocket = true
 Each route has **exactly one** action: `response`, `root`, `proxy`,
 `websocket=true`, `fastcgi` or `wsgi`. Unknown fields and repeated routes of
 the same kind are errors. Without `root`/`response` and a fallback prefix `/`,
-the response is 404. The current native schema describes one virtual server
-and one TCP address; virtual hosts are available through the adapters.
+the response is 404.
+
+### Several servers and addresses
+
+`[http]` describes one server. Each `[[http.servers]]` adds another one, with its
+own addresses, names, content, `[http.servers.tls]` and `[[http.servers.routes]]`:
+
+```toml
+[http]
+listen = ["0.0.0.0:443", "[::]:443"]
+server_names = ["example.com", "www.example.com"]
+root = "public"
+http2 = true
+http3 = true
+alt_svc = true
+
+[http.tls]
+certificate = "certs/example.pem"
+key = "certs/example.key"
+
+[[http.servers]]
+listen = ["0.0.0.0:443", "[::]:443"]
+server_names = ["*.example.org"]
+
+[http.servers.tls]
+certificate = "certs/org.pem"
+key = "certs/org.key"
+
+[[http.servers.routes]]
+path = "/"
+proxy = "http://127.0.0.1:9001/"
+
+[[http.servers]]
+listen = ["0.0.0.0:80", "[::]:80"]
+
+[[http.servers.routes]]
+path = "/"
+status = 301
+response = "https://example.com/"
+```
+
+- **Tables.** `[http.servers.tls]` and `[[http.servers.routes]]` belong to the
+  `[[http.servers]]` above them.
+- **Common settings.** A server takes what it does not set itself from `[http]`:
+  `index`, `http2`, `http3`, `alt_svc`, `max_body_size`, the timeouts and the
+  [[http-application#Native TOML settings|policies]], including JWT and CORS.
+  Addresses, names, content, `health_path` and certificates are never inherited. A
+  server without a certificate ignores inherited `http2`, `http3` and `alt_svc`.
+- **`[http]` without `listen`** is no server and holds only these common settings.
+- **Names.** `server_names` takes host names and `*.example.com`, which stands for all
+  subdomains but not for `example.com`. An exact name wins, then the longest
+  wildcard. TLS clients get the certificate of the server they name in SNI.
+- **Default.** Requests for any other name go to the server without `server_names`
+  on that address, or else to the first one in the file. An address can have only
+  one server without names, and a name only one server.
+- **Addresses.** Servers may share an address if all of them have TLS there or none
+  has. A port is used either on all addresses (`0.0.0.0`) or on single ones, not both.
+  IPv4 and IPv6 are separate.
+
+A reload adds, changes and removes servers and addresses like every other setting.
 
 ### TLS, HTTP/2 and HTTP/3
 
@@ -543,9 +603,12 @@ key = "certs/key.pem"
 Both TLS paths are required together. HTTP/2 and HTTP/3 require TLS and a
 `mise run build` binary. HTTP/2 without TLS (h2c), WebSocket extended CONNECT,
 server push, and passing request trailers to handlers are not implemented yet.
-The native format does not add Alt-Svc automatically: an HTTP/3 client must
-already know the address; the nginx adapter can declare
-`add_header Alt-Svc 'h3=":8443"' always`.
+
+Browsers find HTTP/3 through the `Alt-Svc` header. `alt_svc = true` adds
+`Alt-Svc: h3=":PORT"; ma=86400` to every response, with the port the client
+reached. When clients see another port than the server, for example behind a port
+mapping, write the value yourself: `alt_svc = 'h3=":443"; ma=86400'`. Without
+`alt_svc` an HTTP/3 client has to know the address.
 
 ### FastCGI and WSGI
 
@@ -636,7 +699,11 @@ lego 5.6.0 from mise is used. A first start without a certificate issues one
 before HTTPS is opened. The master then checks for renewal every 12 hours and
 reloads the workers when the certificate changes. After a renewal error the
 current TLS configuration keeps working, and the next attempt is no later than
-an hour. `operation_timeout_seconds` limits an ACME job (default 600 seconds).
+an hour. In `self`, `[http]` uses ACME certificates by itself, unless
+`[http.tls]` says `acme = false`. A server from `[[http.servers]]` asks for them
+with `acme = true` in its `[http.servers.tls]`, so one file can also hold servers
+with their own certificates or without TLS.
+`operation_timeout_seconds` limits an ACME job (default 600 seconds).
 `-t` does not issue certificates; if they already exist, it checks that they
 load. Before the first issuance, the check skips only loading the managed
 certificate; TLS options and manual certificates of other virtual hosts are
@@ -777,8 +844,9 @@ example, nginx `server_name example.com *.example.com other.net;`. HTTP routes
 stay shared; the certificate is chosen during the TLS handshake. Separate
 virtual hosts on one socket are also supported. Every alias of a managed host
 must be covered by the union of its certificates. Manual certificates of
-unrelated virtual hosts are kept. In `self`, every record is assigned to the
-shared HTTPS listener. Without SNI, or for an unknown name, the first
+unrelated virtual hosts are kept. In `self`, every record is assigned to a
+server without `server_names`; a server with names gets the records that match
+them. Without SNI, or for an unknown name, the first
 certificate assigned to the virtual host is used as the default; changing the
 order can change this fallback. SNI selection applies to TLS for HTTP/1.1,
 HTTP/2 and HTTP/3.
@@ -924,7 +992,7 @@ assigned certificates: partially covered aliases are an error. Regex, a
 trailing wildcard (`www.*`) and the nginx shorthand `.example.com` are not
 used to assign an ACME certificate; give exact names and `*.example.com`
 explicitly. Names from native configs are not added to the SAN automatically.
-In `self`, the whole set is assigned to the shared HTTPS listener. `[acme]`
+In `self`, a server without `server_names` gets the whole set. `[acme]`
 sets one certificate for several virtual hosts; `[[acme.certificates]]` sets
 separate certificates selected through SNI.
 

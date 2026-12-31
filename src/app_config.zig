@@ -27,25 +27,45 @@ const Policies = struct {
     content_type: ?[]const u8 = null,
 };
 const Route = struct { path: ?[]const u8 = null, match: enum { prefix, exact } = .prefix, methods: []const []const u8 = &.{}, policies: Policies = .{}, response: ?[]const u8 = null, root: ?[]const u8 = null, proxy: ?[]const u8 = null, websocket: bool = false, fastcgi: ?[]const u8 = null, wsgi: ?[]const u8 = null, status: u16 = 200 };
+const AltSvc = union(enum) { on: bool, value: []const u8 };
+/// `[http]` or one `[[http.servers]]`. Null means unset: a server then takes the
+/// value of `[http]`, and that one the default.
 const Native = struct {
-    policies: Policies = .{},
-    health_path: ?[]const u8 = null,
-    header_timeout_ms: u32 = 60000,
-    body_timeout_ms: u32 = 60000,
-    send_timeout_ms: u32 = 60000,
-    listen: ?[]const u8 = null,
+    line: u32 = 0,
+    listen: []const []const u8 = &.{},
+    names: []const []const u8 = &.{},
     root: ?[]const u8 = null,
     response: ?[]const u8 = null,
-    index: []const u8 = "index.html",
-    http2: bool = false,
-    http3: bool = false,
+    health_path: ?[]const u8 = null,
     certificate: ?[]const u8 = null,
     key: ?[]const u8 = null,
     password_file: ?[]const u8 = null,
-    max_body_size: u32 = 1048576,
-    keepalive_timeout_ms: u32 = 75000,
+    acme: ?bool = null,
     routes: std.ArrayList(Route) = .empty,
+    shared: Shared = .{},
 };
+const Shared = struct {
+    policies: Policies = .{},
+    index: ?[]const u8 = null,
+    http2: ?bool = null,
+    http3: ?bool = null,
+    alt_svc: ?AltSvc = null,
+    max_body_size: ?u32 = null,
+    keepalive_timeout_ms: ?u32 = null,
+    header_timeout_ms: ?u32 = null,
+    body_timeout_ms: ?u32 = null,
+    send_timeout_ms: ?u32 = null,
+};
+/// Fills the unset fields of `own` from `base`.
+fn inherit(comptime T: type, own: T, base: T) T {
+    var out = own;
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        if (@FieldType(T, name) == Policies) {
+            @field(out, name) = inherit(Policies, @field(own, name), @field(base, name));
+        } else if (@field(own, name) == null) @field(out, name) = @field(base, name);
+    }
+    return out;
+}
 const Logging = struct { access: ?[]const u8 = null, format: []const u8 = "combined", error_path: ?[]const u8 = null, level: ?u8 = null };
 const KeyPassword = struct { key: []const u8 = "", password_file: []const u8 = "" };
 const Settings = struct {
@@ -65,7 +85,13 @@ const Settings = struct {
     auto_reload: bool = true,
     error_log: ?[]const u8 = null,
     native: Native = .{},
+    servers: std.ArrayList(*Native) = .empty,
     has_http: bool = false,
+
+    /// 0 is `[http]`, the others follow in the file's order.
+    fn at(s: *Settings, i: usize) *Native {
+        return if (i == 0) &s.native else s.servers.items[i - 1];
+    }
 };
 const Value = union(enum) { strings: []const []const u8, string: []const u8, boolean: bool, number: u32 };
 const Toml = struct {
@@ -198,6 +224,20 @@ const Toml = struct {
                     result.has_http = true;
                     continue;
                 }
+                if (std.mem.eql(u8, table, "[[http.servers]]")) {
+                    const server = try p.a.create(Native);
+                    server.* = .{ .line = p.line };
+                    try result.servers.append(p.a, server);
+                    section = "http.servers";
+                    result.has_http = true;
+                    continue;
+                }
+                if (std.mem.eql(u8, table, "[[http.servers.routes]]")) {
+                    const server = result.servers.getLastOrNull() orelse return p.fail("[[http.servers.routes]] requires [[http.servers]] before it", .{});
+                    try server.routes.append(p.a, .{});
+                    section = "http.servers.routes";
+                    continue;
+                }
                 if (std.mem.eql(u8, table, "[[tls.certificates]]")) {
                     try result.key_passwords.append(p.a, .{});
                     section = "tls.certificates";
@@ -210,14 +250,22 @@ const Toml = struct {
                 }
                 if (!std.mem.endsWith(u8, table, "]")) return p.fail("invalid table", .{});
                 section = std.mem.trim(u8, table[1 .. table.len - 1], " \t");
-                if (!std.mem.eql(u8, section, "modules") and !std.mem.eql(u8, section, "server") and !std.mem.eql(u8, section, "http") and !std.mem.eql(u8, section, "http.tls") and !std.mem.eql(u8, section, "tls") and !std.mem.eql(u8, section, "logging") and !std.mem.eql(u8, section, "acme") and !std.mem.eql(u8, section, "load_balancer")) return p.fail("unknown table {s}", .{section});
-                const entry = try tables.getOrPut(p.a, section);
+                if (std.mem.eql(u8, section, "http.servers.tls")) {
+                    if (result.servers.items.len == 0) return p.fail("[http.servers.tls] requires [[http.servers]] before it", .{});
+                } else if (!std.mem.eql(u8, section, "modules") and !std.mem.eql(u8, section, "server") and !std.mem.eql(u8, section, "http") and !std.mem.eql(u8, section, "http.tls") and !std.mem.eql(u8, section, "tls") and !std.mem.eql(u8, section, "logging") and !std.mem.eql(u8, section, "acme") and !std.mem.eql(u8, section, "load_balancer")) return p.fail("unknown table {s}", .{section});
+                // This table belongs to the server above it, so each one may have it.
+                const table_id = if (std.mem.eql(u8, section, "http.servers.tls")) try std.fmt.allocPrint(p.a, "{s}.{d}", .{ section, result.servers.items.len }) else section;
+                const entry = try tables.getOrPut(p.a, table_id);
                 if (entry.found_existing) return p.fail("duplicate table {s}", .{section});
                 continue;
             }
             const sep = std.mem.indexOfScalar(u8, line, '=') orelse return p.fail("expected key = value", .{});
             const key = std.mem.trim(u8, line[0..sep], " \t");
-            const id = try std.fmt.allocPrint(p.a, "{s}.{d}.{s}", .{ section, if (std.mem.eql(u8, section, "http.routes")) result.native.routes.items.len else if (std.mem.eql(u8, section, "acme.certificates")) result.certificates.items.len else if (std.mem.eql(u8, section, "tls.certificates")) result.key_passwords.items.len else 0, key });
+            const server: ?*Native = if (std.mem.startsWith(u8, section, "http.servers")) result.servers.items[result.servers.items.len - 1] else if (std.mem.startsWith(u8, section, "http")) &result.native else null;
+            const id = if (server != null and server != &result.native)
+                try std.fmt.allocPrint(p.a, "{s}.{d}.{d}.{s}", .{ section, result.servers.items.len, server.?.routes.items.len, key })
+            else
+                try std.fmt.allocPrint(p.a, "{s}.{d}.{s}", .{ section, if (std.mem.eql(u8, section, "http.routes")) result.native.routes.items.len else if (std.mem.eql(u8, section, "acme.certificates")) result.certificates.items.len else if (std.mem.eql(u8, section, "tls.certificates")) result.key_passwords.items.len else 0, key });
             const entry = try seen.getOrPut(p.a, id);
             if (entry.found_existing) return p.fail("duplicate key {s}", .{key});
             const v = try p.value(line[sep + 1 ..]);
@@ -275,22 +323,9 @@ const Toml = struct {
                 } else if (std.mem.eql(u8, key, "error")) result.logging.error_path = try p.string(v) else if (std.mem.eql(u8, key, "level")) result.logging.level = http.logging.level(try p.string(v)) orelse return p.fail("unknown logging level", .{}) else return p.fail("unknown logging setting {s}", .{key});
             } else if (std.mem.eql(u8, section, "server")) {
                 if (std.mem.eql(u8, key, "auto_reload")) result.auto_reload = try p.boolean(v) else if (std.mem.eql(u8, key, "compatibility")) result.compatibility = std.meta.stringToEnum(Compatibility, try p.string(v)) orelse return p.fail("compatibility must be self, nginx, apache, litespeed or caddy", .{}) else if (std.mem.eql(u8, key, "config")) result.config = try p.string(v) else if (std.mem.eql(u8, key, "prefix")) result.prefix = try p.string(v) else if (std.mem.eql(u8, key, "pid")) result.pid = try p.string(v) else if (std.mem.eql(u8, key, "error_log")) result.error_log = try p.string(v) else return p.fail("unknown server setting {s}", .{key});
-            } else if (std.mem.eql(u8, section, "http")) {
+            } else if (server) |n| {
                 result.has_http = true;
-                if (std.mem.eql(u8, key, "listen")) result.native.listen = try p.string(v) else if (std.mem.eql(u8, key, "root")) result.native.root = try p.string(v) else if (std.mem.eql(u8, key, "response")) result.native.response = try p.string(v) else if (std.mem.eql(u8, key, "index")) result.native.index = try p.string(v) else if (std.mem.eql(u8, key, "http2")) result.native.http2 = try p.boolean(v) else if (std.mem.eql(u8, key, "http3")) result.native.http3 = try p.boolean(v) else if (std.mem.eql(u8, key, "max_body_size")) result.native.max_body_size = try p.number(v) else if (std.mem.eql(u8, key, "keepalive_timeout_ms")) result.native.keepalive_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "health_path")) result.native.health_path = try p.string(v) else if (std.mem.eql(u8, key, "header_timeout_ms")) result.native.header_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "body_timeout_ms")) result.native.body_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "send_timeout_ms")) result.native.send_timeout_ms = try p.number(v) else if (try p.policy(&result.native.policies, key, v)) {} else return p.fail("unknown HTTP setting {s}", .{key});
-            } else if (std.mem.eql(u8, section, "http.tls")) {
-                result.has_http = true;
-                if (std.mem.eql(u8, key, "certificate")) result.native.certificate = try p.string(v) else if (std.mem.eql(u8, key, "key")) result.native.key = try p.string(v) else if (std.mem.eql(u8, key, "password_file")) {
-                    result.native.password_file = try p.string(v);
-                    if (result.native.password_file.?.len == 0) return p.fail("http.tls.password_file must not be empty", .{});
-                } else return p.fail("unknown TLS setting {s}", .{key});
-            } else if (std.mem.eql(u8, section, "http.routes")) {
-                const r = &result.native.routes.items[result.native.routes.items.len - 1];
-                if (std.mem.eql(u8, key, "path")) r.path = try p.string(v) else if (std.mem.eql(u8, key, "match")) r.match = std.meta.stringToEnum(@TypeOf(r.match), try p.string(v)) orelse return p.fail("route match must be prefix or exact", .{}) else if (std.mem.eql(u8, key, "response")) r.response = try p.string(v) else if (std.mem.eql(u8, key, "root")) r.root = try p.string(v) else if (std.mem.eql(u8, key, "proxy")) r.proxy = try p.string(v) else if (std.mem.eql(u8, key, "fastcgi")) r.fastcgi = try p.string(v) else if (std.mem.eql(u8, key, "wsgi")) r.wsgi = try p.string(v) else if (std.mem.eql(u8, key, "websocket")) r.websocket = try p.boolean(v) else if (std.mem.eql(u8, key, "status")) {
-                    const code = try p.number(v);
-                    if (code < 200 or code > 599) return p.fail("route status must be 200..599", .{});
-                    r.status = @intCast(code);
-                } else if (std.mem.eql(u8, key, "methods")) r.methods = try p.strings(v) else if (try p.policy(&r.policies, key, v)) {} else return p.fail("unknown route setting {s}", .{key});
+                if (std.mem.endsWith(u8, section, ".tls")) try p.tlsKey(n, key, v) else if (std.mem.endsWith(u8, section, ".routes")) try p.routeKey(&n.routes.items[n.routes.items.len - 1], key, v) else try p.serverKey(n, key, v);
             } else return p.fail("key must be inside a known table", .{});
         }
         if (result.load_balancer.enabled and !result.modules.load_balancer) return p.fail("load_balancer module is disabled", .{});
@@ -308,11 +343,11 @@ const Toml = struct {
         if (mode != .self and result.config == null) return p.fail("server.config is required for external compatibility", .{});
         if (mode != .self and result.has_http) return p.fail("[http] settings are only valid with compatibility = self", .{});
         if (mode == .self and result.config != null) return p.fail("server.config is not used with compatibility = self", .{});
-        for (result.native.routes.items) |r| {
+        for (0..result.servers.items.len + 1) |i| for (result.at(i).routes.items) |r| {
             if (r.fastcgi != null and !result.modules.fastcgi) return p.fail("fastcgi module is disabled", .{});
             if (r.wsgi != null and (!result.modules.wsgi or !result.modules.fastcgi)) return p.fail("wsgi requires enabled wsgi and fastcgi modules", .{});
-        }
-        for (result.native.routes.items) |r| if (r.websocket and !result.modules.websocket) return p.fail("websocket module is disabled", .{});
+            if (r.websocket and !result.modules.websocket) return p.fail("websocket module is disabled", .{});
+        };
         if (!result.modules.logging and result.has_logging) return p.fail("logging module is disabled", .{});
         if (result.has_acme and result.certificates.items.len > 0) return p.fail("use either [acme] or [[acme.certificates]], not both", .{});
         for (result.key_passwords.items) |entry_| {
@@ -322,7 +357,6 @@ const Toml = struct {
         if (legacy) try result.certificates.append(p.a, result.acme);
         if (result.certificates.items.len > 0) {
             if (!result.modules.acme) return p.fail("acme module is disabled", .{});
-            if (result.native.certificate != null or result.native.key != null) return p.fail("ACME manages TLS certificate paths; remove [http.tls]", .{});
             for (result.certificates.items, 0..) |*ac, i| {
                 const prefix = if (legacy) "acme.0." else try std.fmt.allocPrint(p.a, "acme.certificates.{d}.", .{i + 1});
                 if (!legacy and ac.name.len == 0) return p.fail("each ACME certificate requires a name", .{});
@@ -340,7 +374,77 @@ const Toml = struct {
             result.has_acme = true;
             result.acme = result.certificates.items[0];
         }
+        if (mode == .self) for (0..result.servers.items.len + 1) |i| {
+            const n = result.at(i);
+            n.acme = try p.managed(n, result.has_acme, i == 0);
+        };
         return result;
+    }
+    fn serverKey(p: *Toml, n: *Native, key: []const u8, v: Value) Error!void {
+        const eql = std.mem.eql;
+        if (eql(u8, key, "listen")) {
+            n.listen = if (v == .strings) v.strings else try p.a.dupe([]const u8, &.{try p.string(v)});
+            if (n.listen.len == 0) return p.fail("listen requires at least one address", .{});
+        } else if (eql(u8, key, "server_names")) {
+            n.names = try p.strings(v);
+            for (n.names, 0..) |name, i| {
+                if (!validServerName(name)) return p.fail("invalid server name \"{s}\": use a host name, or *.example.com for its subdomains", .{name});
+                for (n.names[0..i]) |other| if (std.ascii.eqlIgnoreCase(name, other)) return p.fail("duplicate server name {s}", .{name});
+            }
+        } else if (eql(u8, key, "root")) {
+            n.root = try p.string(v);
+        } else if (eql(u8, key, "response")) {
+            n.response = try p.string(v);
+        } else if (eql(u8, key, "health_path")) {
+            n.health_path = try p.string(v);
+        } else if (eql(u8, key, "index")) {
+            n.shared.index = try p.string(v);
+        } else if (eql(u8, key, "alt_svc")) {
+            if (v == .boolean) {
+                n.shared.alt_svc = .{ .on = v.boolean };
+                return;
+            }
+            if (v != .string or v.string.len == 0) return p.fail("alt_svc must be true, false or a header value", .{});
+            for (v.string) |ch| if (ch < 0x20 or ch >= 0x7f) return p.fail("invalid character in alt_svc", .{});
+            n.shared.alt_svc = .{ .value = v.string };
+        } else {
+            inline for (.{ "http2", "http3" }) |field| if (eql(u8, key, field)) {
+                @field(n.shared, field) = try p.boolean(v);
+                return;
+            };
+            inline for (.{ "max_body_size", "keepalive_timeout_ms", "header_timeout_ms", "body_timeout_ms", "send_timeout_ms" }) |field| if (eql(u8, key, field)) {
+                @field(n.shared, field) = try p.number(v);
+                return;
+            };
+            if (!try p.policy(&n.shared.policies, key, v)) return p.fail("unknown HTTP setting {s}", .{key});
+        }
+    }
+    fn tlsKey(p: *Toml, n: *Native, key: []const u8, v: Value) Error!void {
+        if (std.mem.eql(u8, key, "certificate")) {
+            n.certificate = try p.string(v);
+        } else if (std.mem.eql(u8, key, "key")) {
+            n.key = try p.string(v);
+        } else if (std.mem.eql(u8, key, "acme")) {
+            n.acme = try p.boolean(v);
+        } else if (std.mem.eql(u8, key, "password_file")) {
+            n.password_file = try p.string(v);
+            if (n.password_file.?.len == 0) return p.fail("TLS password_file must not be empty", .{});
+        } else return p.fail("unknown TLS setting {s}", .{key});
+    }
+    fn routeKey(p: *Toml, r: *Route, key: []const u8, v: Value) Error!void {
+        if (std.mem.eql(u8, key, "path")) r.path = try p.string(v) else if (std.mem.eql(u8, key, "match")) r.match = std.meta.stringToEnum(@TypeOf(r.match), try p.string(v)) orelse return p.fail("route match must be prefix or exact", .{}) else if (std.mem.eql(u8, key, "response")) r.response = try p.string(v) else if (std.mem.eql(u8, key, "root")) r.root = try p.string(v) else if (std.mem.eql(u8, key, "proxy")) r.proxy = try p.string(v) else if (std.mem.eql(u8, key, "fastcgi")) r.fastcgi = try p.string(v) else if (std.mem.eql(u8, key, "wsgi")) r.wsgi = try p.string(v) else if (std.mem.eql(u8, key, "websocket")) r.websocket = try p.boolean(v) else if (std.mem.eql(u8, key, "status")) {
+            const code = try p.number(v);
+            if (code < 200 or code > 599) return p.fail("route status must be 200..599", .{});
+            r.status = @intCast(code);
+        } else if (std.mem.eql(u8, key, "methods")) r.methods = try p.strings(v) else if (try p.policy(&r.policies, key, v)) {} else return p.fail("unknown route setting {s}", .{key});
+    }
+    /// Whether the server's certificates come from [acme]. `[http]` alone means
+    /// so without saying it; a file may also hold plain and manual servers.
+    fn managed(p: *Toml, n: *const Native, has_acme: bool, first: bool) Error!bool {
+        const wanted = n.acme orelse (has_acme and first);
+        if (wanted and !has_acme) return p.fail("tls.acme requires [acme] or [[acme.certificates]]", .{});
+        if (wanted and (n.certificate != null or n.key != null)) return p.fail("ACME manages TLS certificate paths; remove certificate and key or set acme = false", .{});
+        return wanted;
     }
     fn hasKey(p: *Toml, seen: std.StringHashMapUnmanaged(void), prefix: []const u8, key: []const u8) Error!bool {
         return seen.contains(try std.mem.concat(p.a, u8, &.{ prefix, key }));
@@ -401,31 +505,103 @@ const Toml = struct {
     }
 };
 
-fn native(gpa: std.mem.Allocator, file: []const u8, root: []const u8, n: Native, diag: *http.diag.Diag) Error!*C.Config {
+fn validServerName(name: []const u8) bool {
+    const host = if (std.mem.startsWith(u8, name, "*.")) name[2..] else name;
+    if (host.len == 0 or host.len > 253 or host[0] == '.' or host[host.len - 1] == '.' or std.mem.indexOf(u8, host, "..") != null) return false;
+    for (host) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '.' and ch != '_') return false;
+    return true;
+}
+
+fn native(gpa: std.mem.Allocator, file: []const u8, root: []const u8, settings: *const Settings, diag: *http.diag.Diag) Error!*C.Config {
     var b = try support.Builder.init(gpa, file, root, diag);
     errdefer support.destroy(gpa, b.cfg);
-    const origin: support.Node = .{ .name = "http", .args = &.{}, .file = file, .line = 0 };
+    const first = &settings.native;
+    // Without an address, [http] only holds what its servers have in common.
+    if (first.listen.len > 0 or settings.servers.items.len == 0) {
+        try nativeServer(&b, root, first, first.shared);
+    } else if (first.names.len > 0 or first.root != null or first.response != null or first.health_path != null or first.routes.items.len > 0 or first.password_file != null or
+        (first.acme != true and (first.certificate != null or first.key != null)))
+    {
+        return b.fail(.{ .name = "http", .args = &.{}, .file = file, .line = 0 }, "http.listen is required for the names, content or certificate of [http]", .{});
+    }
+    for (settings.servers.items) |n| try nativeServer(&b, root, n, inherit(Shared, n.shared, first.shared));
+    try nativeListens(&b);
+    b.cfg.source_files = try support.append(b.a, []const u8, b.cfg.source_files, file);
+    return b.cfg;
+}
+
+/// Checks that every server can be reached, and picks the default of each
+/// address: the server without names, else the first one in the file.
+fn nativeListens(b: *support.Builder) Error!void {
+    for (b.cfg.listens, 0..) |*l, li| {
+        for (b.cfg.listens[0..li]) |other| {
+            if (other.opts.quic != l.opts.quic or other.addr.port != l.addr.port or other.addr.family != l.addr.family) continue;
+            if (!other.addr.isWildcard() and !l.addr.isWildcard()) continue;
+            const s = l.entries[0].server;
+            return b.fail(.{ .name = "listen", .args = &.{}, .file = s.file, .line = s.line }, "port {d} is used by all addresses and by a single one; give all servers the same address", .{l.addr.port});
+        }
+        var default: usize = 0;
+        for (l.entries, 0..) |e, i| {
+            const node: support.Node = .{ .name = "listen", .args = &.{}, .file = e.server.file, .line = e.server.line };
+            for (l.entries[0..i]) |other| {
+                if (other.server == e.server) return b.fail(node, "a server lists the same address twice", .{});
+                if (other.server.names.len == 0 and e.server.names.len == 0) return b.fail(node, "two servers on one address need server_names", .{});
+                for (e.server.names) |name| for (other.server.names) |taken| {
+                    if (std.meta.activeTag(name) == std.meta.activeTag(taken) and std.mem.eql(u8, nameText(name), nameText(taken))) return b.fail(node, "server name {s} is used twice on one address", .{nameText(name)});
+                };
+            }
+            if (e.server.names.len == 0) default = i;
+        }
+        for (l.entries, 0..) |*e, i| e.default = i == default;
+    }
+}
+
+fn nameText(name: C.ServerName) []const u8 {
+    return switch (name) {
+        .exact, .lead => |text| text,
+        else => "",
+    };
+}
+
+fn nativeServer(b: *support.Builder, root: []const u8, n: *const Native, shared: Shared) Error!void {
+    const origin: support.Node = .{ .name = "http", .args = &.{}, .file = b.cfg.conf_file, .line = n.line };
     const s = try b.server(origin, null);
-    const listen = n.listen orelse return b.fail(origin, "http.listen is required", .{});
-    const addr = try b.address(origin, listen, 80);
+    for (n.names) |name| try b.name(s, name);
+    if (n.listen.len == 0) return b.fail(origin, "http.listen is required", .{});
     if (n.root != null and n.response != null) return b.fail(origin, "http.root and http.response are mutually exclusive", .{});
     if (n.root) |path| s.conf.root = try b.literal(try b.fullPath(root, path));
-    try b.indexes(s.conf, &.{n.index});
-    s.conf.client_max_body_size = n.max_body_size;
-    s.conf.keepalive_timeout_ms = n.keepalive_timeout_ms;
-    s.client_header_timeout_ms = n.header_timeout_ms;
-    s.conf.client_body_timeout_ms = n.body_timeout_ms;
-    s.conf.send_timeout_ms = n.send_timeout_ms;
-    try applyPolicies(&b, origin, s.conf, n.policies, root);
-    s.http2 = n.http2;
+    try b.indexes(s.conf, &.{shared.index orelse "index.html"});
+    s.conf.client_max_body_size = shared.max_body_size orelse 1024 * 1024;
+    s.conf.keepalive_timeout_ms = shared.keepalive_timeout_ms orelse 75_000;
+    s.client_header_timeout_ms = shared.header_timeout_ms orelse 60_000;
+    s.conf.client_body_timeout_ms = shared.body_timeout_ms orelse 60_000;
+    s.conf.send_timeout_ms = shared.send_timeout_ms orelse 60_000;
+    try applyPolicies(b, origin, s.conf, shared.policies, root);
     if ((n.certificate != null) != (n.key != null)) return b.fail(origin, "TLS certificate and key must be specified together", .{});
     const secure = n.certificate != null;
-    if ((n.http2 or n.http3) and !secure) return b.fail(origin, "HTTP/2 and HTTP/3 require [http.tls]", .{});
-    if (n.certificate) |cert| s.tls.certificate = try b.fullPath(root, cert);
+    // A plain server cannot follow the protocols that [http] sets for all; it
+    // may not ask for them itself.
+    if (!secure) {
+        if (n.shared.http2 == true or n.shared.http3 == true) return b.fail(origin, "HTTP/2 and HTTP/3 require a TLS certificate", .{});
+        if (n.shared.alt_svc) |a| if (a != .on or a.on) return b.fail(origin, "alt_svc requires a TLS certificate", .{});
+    }
+    s.http2 = secure and shared.http2 == true;
+    const http3 = secure and shared.http3 == true;
+    // ACME paths are complete, and `applyAcme` finds its servers by them.
+    if (n.certificate) |cert| s.tls.certificate = if (n.acme == true) cert else try b.fullPath(root, cert);
     if (n.key) |key| s.tls.certificate_key = try b.fullPath(root, key);
     if (n.password_file) |path| s.tls.password_file = try b.fullPath(root, path);
-    try b.listen(s, addr, secure, false);
-    if (n.http3) try b.listen(s, addr, true, true);
+    for (n.listen) |text| {
+        const addr = try b.address(origin, text, 80);
+        try b.listen(s, addr, secure, false);
+        if (http3) try b.listen(s, addr, true, true);
+    }
+    if (secure) if (shared.alt_svc) |a| if (a != .on or a.on) {
+        if (a == .on and !http3) return b.fail(origin, "alt_svc = true requires http3 = true", .{});
+        // HTTP/3 has the port of the address the client reached.
+        const value: http.expr.Expr = if (a == .value) try b.literal(a.value) else .{ .raw = "h3=\":$server_port\"; ma=86400", .parts = try b.a.dupe(http.expr.Part, &.{ .{ .lit = "h3=\":" }, .{ .v = .server_port }, .{ .lit = "\"; ma=86400" } }) };
+        s.conf.add_headers = try support.append(b.a, C.AddHeader, s.conf.add_headers, .{ .name = "Alt-Svc", .value = value, .always = true });
+    };
     var fallback = false;
     for (n.routes.items) |r| {
         const route_path = r.path orelse return b.fail(origin, "each route requires path", .{});
@@ -433,7 +609,7 @@ fn native(gpa: std.mem.Allocator, file: []const u8, root: []const u8, n: Native,
         if (count != 1) return b.fail(origin, "route requires exactly one of response, root, proxy, websocket, fastcgi, wsgi", .{});
         if (r.status != 200 and r.response == null) return b.fail(origin, "route status only applies to response", .{});
         const loc = try b.locationMethods(s, origin, route_path, if (r.match == .exact) .exact else .prefix, r.methods);
-        try applyPolicies(&b, origin, loc.conf, r.policies, root);
+        try applyPolicies(b, origin, loc.conf, r.policies, root);
         fallback = fallback or (r.match == .prefix and std.mem.eql(u8, route_path, "/"));
         if (r.response) |text| loc.stmts = try b.a.dupe(C.Stmt, &.{.{ .ret = .{ .code = r.status, .text = try b.literal(text) } }});
         if (r.root) |path| loc.conf.root = try b.literal(try b.fullPath(root, path));
@@ -455,8 +631,6 @@ fn native(gpa: std.mem.Allocator, file: []const u8, root: []const u8, n: Native,
         loc.conf.jwt = null;
         loc.conf.rate_limit = 0;
     }
-    b.cfg.source_files = try support.append(b.a, []const u8, b.cfg.source_files, file);
-    return b.cfg;
 }
 
 fn applyPolicies(b: *support.Builder, node: support.Node, lc: *C.LocConf, p: Policies, root: []const u8) Error!void {
@@ -551,11 +725,13 @@ fn loadConfig(gpa: std.mem.Allocator, file: []const u8, opts: Options, diag: *ht
         ac.key = try std.fmt.allocPrint(a, "{s}/{s}.key", .{ certificate_dir, ac.cert_name });
         try acme_domains.appendSlice(a, ac.domains);
     }
-    if (settings.has_acme) {
-        settings.native.certificate = settings.certificates.items[0].certificate;
-        settings.native.key = settings.certificates.items[0].key;
-    }
-    const cfg = if (settings.compatibility.? == .self) try native(gpa, file, root, settings.native, diag) else blk: {
+    if (settings.has_acme) for (0..settings.servers.items.len + 1) |i| {
+        const n = settings.at(i);
+        if (n.acme != true) continue;
+        n.certificate = settings.certificates.items[0].certificate;
+        n.key = settings.certificates.items[0].key;
+    };
+    const cfg = if (settings.compatibility.? == .self) try native(gpa, file, root, &settings, diag) else blk: {
         const source = try std.fs.path.resolve(a, &.{ dir, settings.config.? });
         var adapter_opts = opts;
         adapter_opts.acme_domains = acme_domains.items;
@@ -648,9 +824,12 @@ fn applyAcme(p: *Toml, cfg: *C.Config, certificates: []const http.acme.Settings,
         for (listener.entries) |entry| {
             const srv = entry.server;
             if (entry.plain or srv.tls.acme_certificates.len > 0) continue;
+            // The native format says itself which servers ACME manages.
+            if (mode == .self and !std.mem.eql(u8, srv.tls.certificate orelse "", certificates[0].certificate)) continue;
+            const any_name = mode == .self and srv.names.len == 0;
             var selected: std.ArrayList(usize) = .empty;
             for (certificates, 0..) |ac, index| {
-                var intersects = mode == .self;
+                var intersects = any_name;
                 for (srv.names) |name| {
                     const host = (try acmeHost(p, name)) orelse continue;
                     intersects = intersects or http.acme.covers(ac.domains, host);
@@ -660,12 +839,12 @@ fn applyAcme(p: *Toml, cfg: *C.Config, certificates: []const http.acme.Settings,
                 if (intersects) try selected.append(p.a, index);
             }
             if (selected.items.len == 0) continue;
-            if (mode != .self) for (srv.names) |name| {
+            for (srv.names) |name| {
                 const host = (try acmeHost(p, name)) orelse return p.fail("ACME certificate must cover every name of a managed HTTPS virtual host", .{});
                 var covered = false;
                 for (selected.items) |index| covered = covered or http.acme.covers(certificates[index].domains, host);
                 if (!covered) return p.fail("ACME certificate must cover every name of a managed HTTPS virtual host", .{});
-            };
+            }
             if (srv.tls.reject_handshake) return p.fail("ACME host rejects TLS handshakes", .{});
             // The first configured certificate is the no-SNI/default fallback.
             srv.tls.certificate = certificates[selected.items[0]].certificate;
@@ -786,4 +965,133 @@ test "load balancer TOML validation and module gate" {
     try t.expectError(error.ConfigFailed, p.parse(base ++ lb ++ "threshold_percent=101\n"));
     try t.expectError(error.ConfigFailed, p.parse(base ++ "[load_balancer]\nenabled=true\n"));
     try t.expectError(error.ConfigFailed, p.parse(base ++ lb ++ "unknown=1\n"));
+}
+
+fn testNative(a: std.mem.Allocator, text: []const u8) !*C.Config {
+    var d: http.diag.Diag = .{ .gpa = a };
+    defer d.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    errdefer arena.deinit();
+    const full = try std.mem.concat(arena.allocator(), u8, &.{ "[server]\ncompatibility='self'\n", text });
+    var p: Toml = .{ .a = arena.allocator(), .file = "config.toml", .diag = &d };
+    const settings = try p.parse(full);
+    const cfg = try native(a, "config.toml", "/srv", &settings, &d);
+    // Names and paths still point into the parsed text.
+    cfg.retained_arenas = try cfg.arena.allocator().dupe(std.heap.ArenaAllocator, &.{arena});
+    return cfg;
+}
+
+test "native servers share addresses, inherit from [http] and keep their own certificate" {
+    const t = std.testing;
+    const cfg = try testNative(t.allocator,
+        \\[http]
+        \\listen = ["127.0.0.1:8443", "[::1]:8443"]
+        \\server_names = ["one.example"]
+        \\http2 = true
+        \\http3 = true
+        \\alt_svc = true
+        \\max_body_size = 10
+        \\gzip = true
+        \\response = "one"
+        \\[http.tls]
+        \\certificate = "one.pem"
+        \\key = "one.key"
+        \\[[http.servers]]
+        \\listen = "127.0.0.1:8443"
+        \\response = "two"
+        \\http3 = false
+        \\alt_svc = false
+        \\max_body_size = 20
+        \\[http.servers.tls]
+        \\certificate = "two.pem"
+        \\key = "two.key"
+        \\[[http.servers.routes]]
+        \\path = "/a"
+        \\response = "a"
+        \\[[http.servers.routes]]
+        \\path = "/b"
+        \\response = "b"
+        \\[[http.servers]]
+        \\listen = "127.0.0.1:8080"
+        \\server_names = ["one.example", "*.Two.example"]
+        \\[[http.servers.routes]]
+        \\path = "/a"
+        \\response = "plain"
+        \\
+    );
+    defer support.destroy(t.allocator, cfg);
+    try t.expectEqual(@as(usize, 3), cfg.servers.len);
+    try t.expectEqual(@as(usize, 5), cfg.listens.len); // two TCP, two QUIC, one plain
+    const one, const two, const plain = .{ cfg.servers[0], cfg.servers[1], cfg.servers[2] };
+    try t.expectEqualStrings("/srv/one.pem", one.tls.certificate.?);
+    try t.expectEqualStrings("/srv/two.key", two.tls.certificate_key.?);
+    try t.expect(plain.tls.certificate == null);
+    try t.expect(one.http2 and two.http2 and !plain.http2);
+    try t.expect(one.conf.gzip and two.conf.gzip and plain.conf.gzip);
+    try t.expectEqual(@as(u64, 10), plain.conf.client_max_body_size);
+    try t.expectEqual(@as(u64, 20), two.conf.client_max_body_size);
+    try t.expectEqual(@as(usize, 1), one.conf.add_headers.len);
+    try t.expectEqual(@as(usize, 1), one.locations[0].conf.add_headers.len);
+    try t.expectEqual(@as(usize, 0), two.conf.add_headers.len + plain.conf.add_headers.len);
+    try t.expectEqualStrings(".two.example", plain.names[1].lead);
+    var quic: usize = 0;
+    for (cfg.listens) |*l| {
+        if (l.opts.quic) {
+            quic += 1;
+            try t.expectEqual(@as(usize, 1), l.entries.len);
+        }
+        if (l.opts.quic or l.entries.len != 2) continue;
+        // The server without names answers for every other name.
+        try t.expect(l.defaultFor(l.addr) == two);
+    }
+    try t.expectEqual(@as(usize, 2), quic);
+}
+
+test "native servers may leave [http] to common settings" {
+    const t = std.testing;
+    const cfg = try testNative(t.allocator, "[[http.servers]]\nlisten='8080'\nserver_names=['a']\n[[http.servers]]\nlisten='8080'\nserver_names=['b']\n[http]\nmax_body_size=7\n");
+    defer support.destroy(t.allocator, cfg);
+    try t.expectEqual(@as(usize, 2), cfg.servers.len);
+    try t.expectEqual(@as(u64, 7), cfg.servers[1].conf.client_max_body_size);
+    // The first server is the default when all have names.
+    try t.expect(cfg.listens[0].defaultFor(cfg.listens[0].addr) == cfg.servers[0]);
+}
+
+test "native servers refuse what could not work" {
+    const t = std.testing;
+    const two = "[http]\nlisten='8080'\nserver_names=['a']\n[[http.servers]]\n";
+    const tls = "[http.tls]\ncertificate='c'\nkey='k'\n";
+    for ([_][]const u8{
+        "[http]\nmax_body_size=1\n", // no address at all
+        "[http]\nresponse='x'\n[[http.servers]]\nlisten='8080'\n",
+        two ++ "server_names=['b']\n", // no address
+        two ++ "listen=[]\n",
+        two ++ "listen='8080'\nserver_names=['A']\n",
+        two ++ "listen=['8080', '8080']\nserver_names=['b']\n",
+        two ++ "listen='127.0.0.1:8080'\nserver_names=['b']\n", // overlaps the wildcard
+        two ++ "listen='8080'\nserver_names=['b']\n[http.servers.tls]\ncertificate='c'\nkey='k'\n", // plain and TLS
+        two ++ "listen='8081'\nserver_names=['https://b']\n",
+        two ++ "listen='8081'\nserver_names=['b.*']\n",
+        two ++ "listen='8081'\nserver_names=['b', 'B']\n",
+        two ++ "listen='8081'\nserver_names='b'\n",
+        two ++ "listen='8081'\nhttp3=true\n",
+        two ++ "listen='8081'\nlisten='8082'\n",
+        two ++ "listen='8081'\n[http.servers.tls]\nacme=true\n",
+        two ++ "listen='8081'\n[http.servers.tls]\ncertificate='c'\n",
+        two ++ "listen='8081'\n[http.servers.tls]\nkey='k'\n[http.servers.tls]\ncertificate='c'\n",
+        "[http]\nlisten='8080'\n[[http.servers]]\nlisten='8080'\n", // both without names
+        "[http]\nlisten='8080'\n[[http.servers.routes]]\npath='/'\n",
+        "[http]\nlisten='8080'\n[http.servers.tls]\nkey='k'\n",
+        "[http]\nlisten='8080'\nalt_svc=true\n",
+        "[http]\nlisten='8080'\nalt_svc=true\n" ++ tls, // nothing to advertise
+        "[http]\nlisten='8080'\nalt_svc='h3\\n'\n",
+        "[http]\nlisten='8080'\nalt_svc=\"h3\\n\"\n" ++ tls,
+        "[http]\nlisten='8080'\nalt_svc=1\n" ++ tls,
+    }) |text| {
+        if (testNative(t.allocator, text)) |cfg| {
+            support.destroy(t.allocator, cfg);
+            std.debug.print("accepted:\n{s}\n", .{text});
+            return error.TestUnexpectedResult;
+        } else |e| try t.expectEqual(error.ConfigFailed, e);
+    }
 }

@@ -267,6 +267,7 @@ pub fn build(b: *std.Build) void {
         .{ .group = .core, .script = "request-storage.py" },
         .{ .group = .core, .script = "error-pages.py" },
         .{ .group = .core, .script = "config_e2e.py" },
+        .{ .group = .core, .script = "native_servers_e2e.py" },
         .{ .group = .reload, .script = "auto_reload_e2e.py" },
         .{ .group = .tls, .script = "tls_files_e2e.py" },
         .{ .group = .tls, .script = "tls_password_e2e.py" },
