@@ -16,6 +16,7 @@ benchmark reports stay next to the harness in `bench/`.
 
 - [[Overview]]: what zhttpd is, what works today and what it depends on.
 - [[getting-started|Getting started]]: builds, the command line, reload and shutdown.
+- [[remaining-work|Remaining work]]: open tasks by priority.
 - [Root README](../README.md): benchmark summary, quick start and the format comparison table.
 
 ## How it is built
