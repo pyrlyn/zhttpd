@@ -296,14 +296,9 @@ fn content(conn: *Conn) void {
     const ctx = conn.ctx;
     const lc = ctx.conf;
     if (lc.internal and !ctx.internal) return finalize(conn, 404);
-    if (!accessAllowed(conn, lc.access)) return finalize(conn, 403);
-    if (lc.limit_except) |le| {
-        var allowed = false;
-        for (le.methods) |m| {
-            if (eql(m, conn.req.method_raw) or (eql(m, "GET") and conn.req.method == .HEAD)) allowed = true;
-        }
-        if (!allowed and !accessAllowed(conn, le.access)) return finalize(conn, 403);
-    }
+    const policy = @import("policy.zig");
+    if (policy.limited(conn)) return;
+    if (policy.denied(conn)) |status| return finalize(conn, status);
     if (lc.try_files) |tf| return tryFiles(conn, tf);
     contentHandler(conn);
 }
@@ -326,16 +321,6 @@ fn contentHandler(conn: *Conn) void {
         return;
     }
     staticFile(conn);
-}
-
-fn accessAllowed(conn: *Conn, rules: []const config.AccessRule) bool {
-    for (rules) |r| {
-        if (r.all or r.cidr.contains(conn.peer)) {
-            if (!r.allow) conn.w.errlog(.err, "access forbidden by rule", .{});
-            return r.allow;
-        }
-    }
-    return true;
 }
 
 /// Filesystem path for `uri` under `root` or `alias` (no trailing NUL).
@@ -802,6 +787,7 @@ pub fn writeHeadTo(conn: *Conn, w: *std.Io.Writer, status: u16, o: HeadOpts) !vo
     };
     if (o.chunked) try w.writeAll("Transfer-Encoding: chunked\r\n");
     try w.writeAll(if (conn.keep_alive) "Connection: keep-alive\r\n" else "Connection: close\r\n");
+    if (conn.ctx.basic_realm) |realm| try @import("basic_auth.zig").writeChallenge(w, realm);
     if (o.location) |l| try w.print("Location: {s}\r\n", .{l});
     if (o.etag) |e| try w.print("ETag: {s}\r\n", .{e});
     if (o.accept_ranges) try w.writeAll("Accept-Ranges: bytes\r\n");
@@ -875,8 +861,13 @@ fn configuredHeader(conn: *Conn, name: []const u8) bool {
 }
 
 fn compressible(conn: *Conn, status: u16, ctype: ?[]const u8, size: usize) bool {
-    if (!conn.ctx.conf.gzip or status != 200 or size < 256 or size > @import("compression.zig").max_bytes or conn.req.header("authorization") != null or conn.req.header("cookie") != null) return false;
+    const lc = conn.ctx.conf;
+    if (!lc.gzip or status != 200 or size < lc.gzip_min_length or size > @import("compression.zig").max_bytes or conn.req.header("authorization") != null or conn.req.header("cookie") != null) return false;
     const ct = ctype orelse return false;
+    if (lc.gzip_types) |types| {
+        for (types) |t| if (eql(t, "*") or std.ascii.eqlIgnoreCase(t, ct)) return true;
+        return false;
+    }
     return std.mem.startsWith(u8, ct, "text/") or eql(ct, "application/json") or eql(ct, "application/javascript") or eql(ct, "image/svg+xml");
 }
 

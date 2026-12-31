@@ -274,6 +274,7 @@ pub fn build(b: *std.Build) void {
         .{ .group = .reload, .script = "dns_env_reload_e2e.py" },
         .{ .group = .core, .script = "load_balancer_e2e.py" },
         .{ .group = .core, .script = "logging_e2e.py" },
+        .{ .group = .core, .script = "nginx_access_e2e.py" },
         .{ .group = .core, .script = "gateway_e2e.py" },
         .{ .group = .acme, .script = "acme_e2e.py" },
         .{ .group = .encryption, .script = "acme_encryption_e2e.py" },

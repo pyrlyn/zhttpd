@@ -25,7 +25,7 @@ const usage =
     \\  --compatibility name : direct file format: nginx/apache/litespeed/caddy
     \\  -p prefix     : set prefix path (default: see README)
     \\  -c filename   : set configuration file (default: config.toml)
-    \\  -g directives : set global directives out of configuration file (daemon/master_process/worker_processes/pid)
+    \\  -g directives : set global directives out of configuration file (daemon/master_process/worker_processes/user/pid)
     \\  --strict      : unknown directives are errors instead of warnings
     \\  --directives  : print the supported/ignored directive table (Markdown) and exit
     \\
@@ -237,6 +237,8 @@ fn applyGlobals(cfg: *config.Config, g: []const u8, diag: *Diag) !void {
         } else if (std.mem.eql(u8, d.name, "pid") and d.args.len == 1) {
             // Relative to the prefix, like `pid` in the configuration file.
             cfg.pid_path = if (std.mem.eql(u8, d.args[0], "off")) null else try z.conf.parser.fullName(cfg.arena.allocator(), cfg.prefix, d.args[0]);
+        } else if (std.mem.eql(u8, d.name, "user") and (d.args.len == 1 or d.args.len == 2)) {
+            if (!try config.setUser(cfg, &d, diag)) return error.UnknownUser;
         } else if (std.mem.eql(u8, d.name, "daemon") or std.mem.eql(u8, d.name, "master_process")) {
             // always foreground with a master process
         } else {
@@ -373,6 +375,10 @@ fn prepare(gpa: std.mem.Allocator, cfg: *config.Config, old: []Sock, diag: *Diag
         if (ac.encrypt_key) saved.* = try z.http.server.acme_encrypted.snapshot(gpa, ac);
     };
     try cfg.load_balancer.validateWorkers(cfg.worker_processes);
+    // Mapped here so that every worker counts in the same memory.
+    for (cfg.limit_zones) |zone| if (zone.limiter.slots.len == 0) {
+        zone.limiter = try .init(zone.slots, true);
+    };
     const nw = @max(cfg.worker_processes, 1);
     const fds = try gpa.alloc([]c_int, cfg.listens.len);
     errdefer gpa.free(fds);
@@ -473,8 +479,26 @@ fn spawnWorker(gpa: std.mem.Allocator, gen: *Generation, idx: usize, acme_lock: 
     w.init(gpa, gen.cfg, listeners.items, gen.error_fd, @intCast(idx)) catch c.exit(2);
     tls.enableBufferPool();
     os.releaseStartupPages();
+    if (gen.cfg.user) |user| {
+        w.openLogs();
+        user.assume() catch {
+            eprint("zhttpd: [emerg] worker cannot switch to user \"{s}\" ({s})\n", .{ user.name, os.strerror(os.errnoInt()) });
+            c.exit(2);
+        };
+    }
     w.run();
     c.exit(0);
+}
+
+/// Creates rotated log files for workers that may not do it themselves.
+fn ownLogs(gpa: std.mem.Allocator, cfg: *const config.Config, user: os.Identity) void {
+    const paths = cfg.logPaths(gpa) catch return;
+    defer gpa.free(paths);
+    for (paths) |path| {
+        const name = gpa.dupeSentinel(u8, path, 0) catch return;
+        defer gpa.free(name);
+        user.ownLog(name);
+    }
 }
 
 fn writePid(cfg: *config.Config) void {
@@ -850,6 +874,7 @@ fn master(gpa: std.mem.Allocator, cfg0: *config.Config, copts: config.Options, c
             // The master's descriptor is what respawned workers and ACME
             // children inherit, so it has to follow the rotation too.
             const fd = openErrorLog(gen.cfg);
+            if (gen.cfg.user) |user| ownLogs(gpa, gen.cfg, user);
             if (fd > 2) {
                 if (gen.error_fd > 2) net.close(gen.error_fd);
                 gen.error_fd = fd;

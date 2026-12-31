@@ -103,6 +103,10 @@ pub const Worker = struct {
         errdefer w.loop.deinit();
         w.files = try filecache.Cache.init(gpa, cfg.open_file_cache_max);
         errdefer w.files.deinit(gpa);
+        // The master maps the zones before it forks; an embedded worker has its own.
+        for (cfg.limit_zones) |zone| if (zone.limiter.slots.len == 0) {
+            zone.limiter = try .init(zone.slots, true);
+        };
         w.balancer = try @import("load_balancer").Runtime.init(gpa, cfg.load_balancer, cfg.worker_processes);
         w.updateTime();
         w.gmtoff = localOffset(w.wall_sec);
@@ -461,6 +465,13 @@ pub const Worker = struct {
     }
 
     // ------------------------------------------------------------------ logs
+
+    /// Opens every configured log file at once, while the process may still create them.
+    pub fn openLogs(w: *Worker) void {
+        const paths = w.cfg.logPaths(w.gpa) catch return;
+        defer w.gpa.free(paths);
+        for (paths) |path| _ = w.logFd(path);
+    }
 
     /// Access log files are opened on first use (O_APPEND, shared safely by workers).
     fn logFd(w: *Worker, path: []const u8) c_int {

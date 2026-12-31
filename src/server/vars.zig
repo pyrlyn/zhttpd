@@ -6,6 +6,7 @@ const Regex = @import("../regex.zig").Regex;
 const Request = @import("../http/request.zig").Request;
 const response = @import("../http/response.zig");
 const Addr = @import("../http/addr.zig").Addr;
+const htpasswd = @import("../http/htpasswd.zig");
 const os = @import("../os.zig");
 const net = @import("net.zig");
 
@@ -61,6 +62,10 @@ pub const Ctx = struct {
     bytes_sent: u64 = 0,
     body_bytes_sent: u64 = 0,
     sent_headers: []const u8 = "", // raw response head for $sent_http_*
+    /// Realm of a failed `auth_basic`; the 401 keeps its challenge through `error_page`.
+    basic_realm: ?[]const u8 = null,
+    /// `limit_req` counts a request once, whatever internal redirects follow.
+    limited: bool = false,
 
     pub fn setVar(c: *Ctx, name: []const u8, value: []const u8) void {
         for (c.set_vars[0..c.nset]) |*v| {
@@ -120,6 +125,8 @@ pub fn appendVar(a: std.mem.Allocator, c: *Ctx, v: expr.Var, out: *std.ArrayList
         .server_addr => try a.dupe(u8, net.resolveLocal(c.local_fd, c.local).formatIp(&nb)),
         .server_port => try std.fmt.allocPrint(a, "{d}", .{c.local.port}),
         .remote_addr => try a.dupe(u8, c.peer.formatIp(&nb)),
+        .binary_remote_addr => c.peer.bytes(),
+        .remote_user => if (try htpasswd.credentials(a, r.header("authorization") orelse "")) |given| given.user else "",
         .remote_port => try std.fmt.allocPrint(a, "{d}", .{c.peer.port}),
         // set by the content phase; `if (-f $request_filename)` runs before it
         .document_root, .realpath_root => blk: {
@@ -213,7 +220,6 @@ fn named(a: std.mem.Allocator, c: *Ctx, name: []const u8, depth: u8) Error![]con
         for (re.names) |n| if (std.mem.eql(u8, n.name, name)) return c.host_caps.group(c.host_subject, n.group) orelse "";
     }
     if (std.mem.eql(u8, name, "request_body")) return c.body;
-    if (std.mem.eql(u8, name, "remote_user")) return "";
     if (c.cfg.findMap(name)) |m| {
         if (depth > 8) return "";
         return evalMap(a, c, m, depth + 1);
