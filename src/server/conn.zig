@@ -27,7 +27,7 @@ const file_write_size = 192 * 1024;
 pub const arena_size = 16 * 1024;
 pub const path_size = 8 * 1024;
 
-pub const Kind = enum(u8) { listener, client, upstream };
+pub const Kind = enum(u8) { listener, inbox, client, upstream };
 pub const Tag = struct { kind: Kind };
 
 pub const State = enum { handshake, multiplexed, websocket, read_head, read_body, sending, proxy, lingering, closed };
@@ -51,7 +51,7 @@ pub const RequestData = struct {
     pub fn init(data: *RequestData) void {
         // Do not copy undefined buffers: that would commit every mapped page.
         data.req.reset();
-        data.up.fd = -1;
+        data.up.link = null;
         data.up.phase = .idle;
         data.up.request_owned = null;
     }
@@ -59,13 +59,13 @@ pub const RequestData = struct {
 
 pub const Conn = struct {
     tag: Tag align(8) = .{ .kind = .client },
-    up_tag: Tag align(8) = .{ .kind = .upstream },
     w: *Worker = undefined,
     fd: c_int align(8) = -1,
     ssl: ?*tls.SSL = null,
     multiplex: ?*anyopaque = null,
     transport_stream: ?*anyopaque = null,
     stream_protocol: u8 = 0,
+    stream_flags: multiplex.OpenFlags = .{},
     websocket: ?*@import("websocket").Session = null,
     tls_read: tls.ReadState align(8) = .{},
     listen: *const config.Listen = undefined,
@@ -100,6 +100,8 @@ pub const Conn = struct {
     body_limit: u64 = 0,
     body_pos: usize = 0,
     body: std.ArrayList(u8) = .empty,
+    /// Trailer lines for a native handler, in the request's `app_arena`.
+    trailers: std.ArrayList(u8) = .empty,
     after_body: AfterBody align(8) = .respond,
 
     // output
@@ -137,6 +139,9 @@ pub const Conn = struct {
     ctx: *vars.Ctx = undefined,
     in_request: bool align(8) = false,
     start_ms: i64 = 0,
+    /// HTTP/2 connection that is stopping: when to stop waiting for the client
+    /// to answer the first GOAWAY.
+    goaway_at: i64 = 0,
     up: *proxy.Upstream = undefined,
     head_len: usize = 0, // response head length in wbuf
 
@@ -197,6 +202,7 @@ pub const Conn = struct {
         conn.multiplex = null;
         conn.transport_stream = null;
         conn.stream_protocol = 0;
+        conn.stream_flags = .{};
         conn.websocket = null;
         conn.tls_read = .{};
         conn.state = .read_head;
@@ -209,6 +215,7 @@ pub const Conn = struct {
         conn.in_request = false;
         conn.body.clearRetainingCapacity();
         conn.start_ms = 0;
+        conn.goaway_at = 0;
         conn.deadline = w.now_ms + defaultServer(conn).client_header_timeout_ms;
     }
 
@@ -516,7 +523,7 @@ pub const Conn = struct {
         switch (tls.handshake(conn.ssl.?)) {
             .ok => {
                 if (multiplex.enabled and tls.isH2(conn.ssl.?)) {
-                    if (!multiplex.startH2(conn)) {
+                    if (!multiplex.startH2(conn, "")) {
                         conn.close();
                         return false;
                     }
@@ -541,6 +548,20 @@ pub const Conn = struct {
         const srv0 = conn.defaultServer();
         const limits: request.Limits = .{ .max_head = rbuf_size - 1024, .max_uri = path_size };
         while (true) {
+            if (conn.rlen > 0) switch (multiplex.detectPreface(conn, conn.rbuf[0..conn.rlen])) {
+                .no => {},
+                .partial => if (!conn.fill(srv0)) return false else continue,
+                .complete => {
+                    if (!multiplex.startH2(conn, conn.rbuf[0..conn.rlen])) {
+                        conn.close();
+                        return false;
+                    }
+                    conn.releaseData();
+                    conn.state = .multiplexed;
+                    conn.deadline = 0;
+                    return true;
+                },
+            };
             if (conn.rlen > 0) {
                 const st = request.parseHead(conn.rbuf[0..conn.rlen], conn.scan, conn.req, conn.path_buf, limits, srv0.merge_slashes) catch |e| {
                     conn.badRequest(request.errorStatus(e));
@@ -559,23 +580,29 @@ pub const Conn = struct {
                 }
                 conn.scan = conn.rlen;
             }
-            switch (conn.recv(conn.rbuf[conn.rlen..])) {
-                .ok => |n| {
-                    if (conn.rlen == 0) {
-                        conn.start_ms = conn.w.now_ms;
-                        if (conn.requests > 0) conn.deadline = conn.w.now_ms + srv0.client_header_timeout_ms;
-                    }
-                    conn.rlen += n;
-                },
-                .again => {
-                    if (conn.rlen == 0) conn.releaseData();
-                    return false;
-                },
-                .eof, .err => {
-                    conn.close();
-                    return false;
-                },
-            }
+            if (!conn.fill(srv0)) return false;
+        }
+    }
+
+    /// Reads more of a request head. False: nothing to read now, or closed.
+    fn fill(conn: *Conn, srv0: *const config.Server) bool {
+        switch (conn.recv(conn.rbuf[conn.rlen..])) {
+            .ok => |n| {
+                if (conn.rlen == 0) {
+                    conn.start_ms = conn.w.now_ms;
+                    if (conn.requests > 0) conn.deadline = conn.w.now_ms + srv0.client_header_timeout_ms;
+                }
+                conn.rlen += n;
+                return true;
+            },
+            .again => {
+                if (conn.rlen == 0) conn.releaseData();
+                return false;
+            },
+            .eof, .err => {
+                conn.close();
+                return false;
+            },
         }
     }
 
@@ -612,6 +639,7 @@ pub const Conn = struct {
         conn.identity = null;
         conn.rate_conf = null;
         conn.body.clearRetainingCapacity();
+        conn.trailers = .empty;
         conn.body_pos = conn.req.head_len;
         conn.ctx.* = .{
             .srv = srv,
@@ -620,7 +648,7 @@ pub const Conn = struct {
             .req = conn.req,
             .uri = conn.req.path,
             .args = conn.req.args,
-            .scheme_https = conn.ssl != null or conn.stream_protocol != 0,
+            .scheme_https = conn.ssl != null or (conn.stream_protocol != 0 and !conn.stream_flags.plain),
             .stream_protocol = conn.stream_protocol,
             .local = conn.local,
             .local_fd = conn.fd,
@@ -715,6 +743,10 @@ pub const Conn = struct {
                     .chunked => {
                         const r = conn.chunk.feed(avail) catch {
                             conn.bodyError(400);
+                            return true;
+                        };
+                        if (r.trailers.len > 0 and conn.after_body == .application) conn.trailers.appendSlice(conn.appAllocator(), r.trailers) catch {
+                            conn.bodyError(500);
                             return true;
                         };
                         if (!conn.storeBody(avail[0..r.produced])) return true;
@@ -1001,7 +1033,7 @@ test "request storage is detached on idle and initialized again on reuse" {
     const storage = first.data.?;
     @memset(first.rbuf, 0xa5);
     first.req.nheaders = 3;
-    first.up.fd = 123;
+    first.up.link = @ptrFromInt(8);
     try first.body.appendSlice(t.allocator, "upload");
     first.releaseData();
     try t.expect(first.data == null);
@@ -1009,7 +1041,7 @@ test "request storage is detached on idle and initialized again on reuse" {
     try t.expect(second.acquireData());
     try t.expect(second.data.? == storage);
     try t.expectEqual(@as(usize, 0), second.req.nheaders);
-    try t.expectEqual(@as(c_int, -1), second.up.fd);
+    try t.expect(second.up.link == null);
     try t.expect(second.up.request_owned == null);
     try t.expectEqual(@as(u8, 0xa5), second.rbuf[0]);
     try t.expectEqual(@as(u8, 0xa5), second.rbuf[rbuf_size - 1]);

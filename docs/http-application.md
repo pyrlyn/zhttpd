@@ -57,6 +57,11 @@ GET/HEAD; PUT/DELETE do not modify the filesystem. CONNECT tunnelling and TRACE
 reflection are not provided.
 
 `Context.request` exposes headers, raw method, normalized path and raw query.
+`Context.trailers` holds the fields sent after the body, and `trailer(name)` finds
+one of them, for example a checksum of the body. They never mix with the request's
+headers. Fields that must be known before the body are left out: framing, `Host`,
+credentials, cookies, conditions, `X-Forwarded-*` and the content format. A
+malformed trailer refuses the request with 400.
 `Context.body` is the complete decoded request body. `query()` and URL-encoded
 `form()` decode `%XX` and `+`, preserve case and repeated names, and return up to
 256 fields. `json()` requires `application/json` and returns `std.json.Value`.
@@ -169,8 +174,11 @@ responses pass through normally. No external compression library is required.
 
 JSON error mode covers server-generated errors and native handler exceptions.
 Application/upstream bodies and explicitly configured `error_page` responses
-keep their own formats. Existing nginx `auth_basic`, `auth_request`, `limit_req`
-and `gzip` directives remain unsupported; use these native policies instead.
+keep their own formats.
+
+The nginx adapter has its own [[nginx-configuration#Access control|`auth_basic`]] and
+[[nginx-configuration#Request rate|`limit_req`]], and its `gzip` uses the compression
+described here. `auth_request` is refused.
 
 ## Configured native applications and TLS
 

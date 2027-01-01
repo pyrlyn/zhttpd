@@ -16,6 +16,13 @@ pub const Context = struct {
     identity: ?auth.Identity = null,
     response: Response = .{},
     user_data: ?*anyopaque = null,
+    /// Fields the client sent after the body, for example a checksum of it.
+    /// They are separate from `request.header`, so they cannot replace one.
+    trailers: []const request.Header = &.{},
+    pub fn trailer(c: *const Context, name: []const u8) ?[]const u8 {
+        for (c.trailers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+        return null;
+    }
     pub fn query(c: *Context) ![]body.Field {
         return body.form(c.allocator, c.request.args);
     }
@@ -58,10 +65,38 @@ pub const Context = struct {
     }
 };
 pub fn validateHeader(name: []const u8, value: []const u8) !void {
-    if (name.len == 0) return error.InvalidHeader;
-    for (name) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return error.InvalidHeader;
+    if (!isToken(name)) return error.InvalidHeader;
     for (value) |ch| if ((ch < 0x20 and ch != '\t') or ch == 0x7f) return error.InvalidHeader;
     for ([_][]const u8{ "Content-Length", "Transfer-Encoding", "Connection", "Content-Type", "Trailer", "Upgrade" }) |reserved| if (std.ascii.eqlIgnoreCase(name, reserved)) return error.ReservedHeader;
+}
+fn isToken(name: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return false;
+    return true;
+}
+/// Fields that must be known before the body: framing, routing, credentials,
+/// conditions and the content format (RFC 9110 §6.5.1).
+fn forbiddenTrailer(name: []const u8) bool {
+    for ([_][]const u8{ "authorization", "cache-control", "connection", "content-encoding", "content-length", "content-range", "content-type", "cookie", "expect", "forwarded", "host", "idempotency-key", "keep-alive", "max-forwards", "pragma", "proxy-authorization", "proxy-connection", "range", "te", "trailer", "transfer-encoding", "upgrade" }) |x| if (std.ascii.eqlIgnoreCase(name, x)) return true;
+    return std.ascii.startsWithIgnoreCase(name, "if-") or std.ascii.startsWithIgnoreCase(name, "x-forwarded-");
+}
+/// Splits trailer lines into fields. Fields a trailer may not carry are left
+/// out; a malformed line refuses the request. The result points into `text`.
+pub fn parseTrailers(a: std.mem.Allocator, text: []const u8) ![]const request.Header {
+    var out: std.ArrayList(request.Header) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0) continue;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadRequest;
+        const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        if (!isToken(line[0..colon])) return error.BadRequest;
+        for (value) |ch| if ((ch < 0x20 and ch != '\t') or ch == 0x7f) return error.BadRequest;
+        if (forbiddenTrailer(line[0..colon])) continue;
+        if (out.items.len == 100) return error.BadRequest;
+        try out.append(a, .{ .name = line[0..colon], .value = value });
+    }
+    return out.toOwnedSlice(a);
 }
 pub const Next = struct {
     app: Application,
@@ -94,6 +129,20 @@ pub fn errorStatus(err: anyerror) u16 {
         error.UnsupportedMediaType => 415,
         else => 500,
     };
+}
+test "trailers keep only fields that may follow a body" {
+    const t = std.testing;
+    const a = t.allocator;
+    const fields = try parseTrailers(a, "Digest:  sha-256=x \r\nHost: evil\r\nx-empty:\nAuthorization: Bearer x\r\nIf-Match: 1\r\nX-Forwarded-For: 1.1.1.1\r\n");
+    defer a.free(fields);
+    var ctx: Context = .{ .allocator = a, .request = &.{}, .body = "", .now = 0, .trailers = fields };
+    try t.expectEqual(@as(usize, 2), fields.len);
+    try t.expectEqualStrings("sha-256=x", ctx.trailer("digest").?);
+    try t.expectEqualStrings("", ctx.trailer("X-Empty").?);
+    try t.expect(ctx.trailer("host") == null);
+    for ([_][]const u8{ "no colon\r\n", ": x\r\n", "a b: x\r\n", " folded: x\r\n", "x: a\x00b\r\n", "x: a\rb\r\n" }) |bad|
+        try t.expectError(error.BadRequest, parseTrailers(a, bad));
+    try t.expectEqual(@as(usize, 0), (try parseTrailers(a, "")).len);
 }
 test "middleware wraps handler in order and cannot call next twice" {
     const T = struct {

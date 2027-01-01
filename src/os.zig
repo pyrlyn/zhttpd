@@ -214,6 +214,65 @@ pub fn glob(gpa: std.mem.Allocator, pattern: []const u8) ![][]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// A system account, resolved while the configuration loads.
+pub const Identity = struct {
+    name: [:0]const u8,
+    uid: c.uid_t,
+    gid: c.gid_t,
+
+    pub const Error = error{ OutOfMemory, UnknownUser, UnknownGroup };
+
+    /// `group` defaults to the group with the user's name, as nginx does.
+    pub fn find(a: std.mem.Allocator, user: []const u8, group: ?[]const u8) Error!Identity {
+        const name = try a.dupeSentinel(u8, user, 0);
+        const group_name = try a.dupeSentinel(u8, group orelse user, 0);
+        const uid = (c.getpwnam(name) orelse return error.UnknownUser).uid;
+        const gid = (c.getgrnam(group_name) orelse return error.UnknownGroup).gid;
+        return .{ .name = name, .uid = uid, .gid = gid };
+    }
+
+    /// Gives up the master's rights for good: supplementary groups, group, then user.
+    pub fn assume(id: Identity) error{CannotDropPrivileges}!void {
+        if (c.setgid(id.gid) != 0 or initgroups(id.name, @intCast(id.gid)) != 0 or c.setuid(id.uid) != 0) return error.CannotDropPrivileges;
+        // A saved user id of 0 would let the process take the rights back.
+        if (id.uid != 0 and c.setuid(0) == 0) return error.CannotDropPrivileges;
+    }
+
+    /// Hands a log file over, so a worker can open it again after a rotation. The
+    /// directory may belong to the worker's account, so links are not followed.
+    pub fn ownLog(id: Identity, path: [*:0]const u8) void {
+        const fd = c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true, .NONBLOCK = true }, @as(c.mode_t, 0o644));
+        if (fd < 0) return;
+        defer _ = c.close(fd);
+        if (isPlainFile(fd)) _ = c.fchown(fd, id.uid, id.gid);
+    }
+};
+
+// Darwin declares the group argument as int.
+extern "c" fn initgroups(user: [*:0]const u8, group: if (is_darwin) c_int else c.gid_t) c_int;
+
+/// A regular file with a single name: not a hard link to somebody else's file.
+fn isPlainFile(fd: c.fd_t) bool {
+    if (is_linux) {
+        var sx: std.os.linux.Statx = undefined;
+        const rc = std.os.linux.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .TYPE = true, .MODE = true, .NLINK = true }, &sx);
+        return std.os.linux.errno(rc) == .SUCCESS and kindOf(sx.mode) == .file and sx.nlink == 1;
+    } else {
+        var st: c.Stat = undefined;
+        return c.fstat(fd, &st) == 0 and kindOf(@intCast(st.mode)) == .file and st.nlink == 1;
+    }
+}
+
+/// Seed for hash tables whose keys a client chooses.
+pub fn randomSeed() u64 {
+    var seed: u64 = 0;
+    if (is_linux) {
+        // Early boot is the only way to fail; the address space layout still varies then.
+        if (std.os.linux.getrandom(@ptrCast(&seed), @sizeOf(u64), 0) != @sizeOf(u64)) seed = @intFromPtr(&seed);
+    } else c.arc4random_buf(@ptrCast(&seed), @sizeOf(u64));
+    return seed;
+}
+
 pub fn ncpu() u32 {
     const n = std.Thread.getCpuCount() catch 1;
     return @intCast(@max(1, n));

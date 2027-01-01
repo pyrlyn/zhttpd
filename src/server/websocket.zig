@@ -1,8 +1,10 @@
-//! HTTP/1.1 Upgrade adapter for the reusable WebSocket module.
+//! WebSocket handshake of HTTP/1.1 (Upgrade) and of HTTP/2 and HTTP/3 streams
+//! (extended CONNECT, RFC 8441 and RFC 9220) for the reusable module.
 const std = @import("std");
 const ws = @import("websocket");
 const Conn = @import("conn.zig").Conn;
 const handler = @import("handler.zig");
+const multiplex = @import("multiplex.zig");
 
 fn token(value: []const u8, wanted: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, value, ", \t");
@@ -11,14 +13,20 @@ fn token(value: []const u8, wanted: []const u8) bool {
 }
 pub fn upgrade(c: *Conn, callbacks: ws.Callbacks) void {
     const r = c.req;
-    if (c.stream_protocol != 0 or r.method != .GET or r.version != .http11 or r.chunked or (r.content_length orelse 0) != 0 or
+    const stream = c.stream_flags.connect;
+    if (c.stream_protocol != 0 and !stream) return handler.finalize(c, 400);
+    if (r.method != .GET or (r.version != .http11 and !stream) or r.chunked or (r.content_length orelse 0) != 0 or
         !token(r.header("connection") orelse "", "upgrade") or !std.ascii.eqlIgnoreCase(r.header("upgrade") orelse "", "websocket")) return handler.finalize(c, 400);
     if (!std.mem.eql(u8, r.header("sec-websocket-version") orelse "", "13")) return handler.finalize(c, 400);
+    // A stream needs no key: CONNECT itself proves that the client means it.
     var accept: [28]u8 = undefined;
-    ws.acceptKey(r.header("sec-websocket-key") orelse "", &accept) catch return handler.finalize(c, 400);
+    if (!stream) ws.acceptKey(r.header("sec-websocket-key") orelse "", &accept) catch return handler.finalize(c, 400);
     const session = c.w.gpa.create(ws.Session) catch return handler.finalize(c, 500);
     session.* = .{ .a = c.w.gpa, .callbacks = callbacks };
-    const reply = std.fmt.allocPrint(c.w.gpa, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{accept}) catch {
+    const reply = if (stream) c.w.gpa.dupe(u8, "HTTP/1.1 200 OK\r\n\r\n") catch {
+        c.w.gpa.destroy(session);
+        return handler.finalize(c, 500);
+    } else std.fmt.allocPrint(c.w.gpa, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{accept}) catch {
         c.w.gpa.destroy(session);
         return handler.finalize(c, 500);
     };
@@ -30,7 +38,8 @@ pub fn upgrade(c: *Conn, callbacks: ws.Callbacks) void {
     };
     c.websocket = session;
     c.state = .websocket;
-    c.ctx.status = 101;
+    c.ctx.status = if (stream) 200 else 101;
+    if (stream) multiplex.acceptStream(c.transport_stream.?, c.stream_protocol);
     c.keep_alive = false;
     c.deadline = c.w.now_ms + c.ctx.conf.keepalive_timeout_ms;
     feed(c, c.rbuf[r.head_len..c.rlen]);
@@ -59,6 +68,7 @@ pub fn drive(c: *Conn) void {
         s.output.clearRetainingCapacity();
         s.sent = 0;
         if (s.closing) {
+            c.response_complete = true; // ends a stream without a reset
             c.finishRequest();
             return;
         }
@@ -70,7 +80,12 @@ pub fn drive(c: *Conn) void {
                 feed(c, room[0..n]);
             },
             .again => return,
-            else => {
+            .eof => {
+                c.response_complete = true;
+                c.finishRequest();
+                return;
+            },
+            .err => {
                 c.finishRequest();
                 return;
             },

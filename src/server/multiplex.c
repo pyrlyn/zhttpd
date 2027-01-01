@@ -32,7 +32,10 @@
 #define OUTPUT_CAP (2 * (H2_OUTPUT_CAP - 9))
 #define OUTPUT_CACHE_CAP (STREAMS * OUTPUT_CAP)
 #define HEAD_CAP (14 * 1024)
-typedef void *(*open_request)(void *, void *, const struct sockaddr *, const struct sockaddr *, int);
+/* What the request engine must know about a stream; same values in multiplex.zig. */
+#define OPEN_PLAIN 1 /* the connection is not encrypted (h2c) */
+#define OPEN_CONNECT 2 /* extended CONNECT (RFC 8441) for a WebSocket */
+typedef void *(*open_request)(void *, void *, const struct sockaddr *, const struct sockaddr *, int, int);
 typedef void (*drive_request)(void *);
 typedef void (*close_request)(void *);
 typedef struct session session;
@@ -45,6 +48,12 @@ struct stream {
     int started, request_end, chunked, eof, submitted, closed, read_fin, write_fin;
     /* The response was cut short: never let a buffered head go out with END_STREAM. */
     int aborted;
+    /* Extended CONNECT: the body is a raw byte stream, and a 2xx response may
+     * only come from the handler that accepted it. */
+    int connect, accepted;
+    /* Trailer fields as HTTP/1.1 lines, sent after the last chunk. */
+    char *trailers;
+    size_t trailers_len, trailer_count;
     /* End of the joined Cookie line in `headers`, 0 before the first cookie. */
     size_t cookie_end;
     char *headers;
@@ -57,11 +66,13 @@ struct stream {
     size_t file_sent;
     /* Read-only window of the borrowed file, sealed straight into TLS records. */
     zhttp_map map;
-    char method[32], authority[1024], content_length[32], path[8193];
+    char method[32], authority[1024], content_length[32], protocol[32], path[8193];
 };
 struct session {
     session *next;
+    /* NULL on a cleartext connection, which reads and writes `fd` itself. */
     SSL *ssl;
+    int fd;
     nghttp2_session *h2;
     uint8_t *h2_output;
     size_t h2_output_len, h2_output_pos;
@@ -78,6 +89,8 @@ struct session {
     close_request close;
     struct sockaddr_storage peer, local;
     int activity;
+    /* Graceful stop: 1 after the notice, 2 once the last stream id is final. */
+    int draining;
 };
 /* One bounded cache per event-loop thread, shared across its connections.
  * Release it when the final session closes; idle connections cannot retain a
@@ -93,12 +106,38 @@ static const uint8_t *map_file(stream *p, size_t n) {
 }
 static void free_stream(stream *p) {
     unmap_file(p);
-    free(p->headers); free(p->input); free(p->output); free(p);
+    free(p->headers); free(p->input); free(p->output); free(p->trailers); free(p);
 }
 
 static int ssl_wait(SSL *ssl, int r) {
     int e = SSL_get_error(ssl, r);
     return e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE;
+}
+/* Bytes moved, 0 to wait for the socket, -1 when the connection is over. */
+static int transport_read(session *s, uint8_t *buf, size_t len) {
+    if (s->ssl) {
+        ERR_clear_error();
+        int r = SSL_read(s->ssl, buf, (int)len);
+        return r > 0 ? r : ssl_wait(s->ssl, r) ? 0 : -1;
+    }
+    ssize_t r;
+    do { r = recv(s->fd, buf, len, 0); } while (r < 0 && errno == EINTR);
+    return r > 0 ? (int)r : r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+}
+static int transport_write(session *s, const uint8_t *buf, size_t len) {
+    if (s->ssl) {
+        ERR_clear_error();
+        int r = SSL_write(s->ssl, buf, (int)len);
+        return r > 0 ? r : ssl_wait(s->ssl, r) ? 0 : -1;
+    }
+    ssize_t r;
+    /* The server ignores SIGPIPE; an embedding program may not. */
+#ifdef MSG_NOSIGNAL
+    do { r = send(s->fd, buf, len, MSG_NOSIGNAL); } while (r < 0 && errno == EINTR);
+#else
+    do { r = send(s->fd, buf, len, 0); } while (r < 0 && errno == EINTR);
+#endif
+    return r >= 0 ? (int)r : errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
 }
 static stream *lookup(session *s, int64_t id) {
     for (stream *p = s->streams; p; p = p->next) if (p->id == id) return p;
@@ -123,7 +162,7 @@ static stream *new_stream(session *s, int64_t id) {
     p->headers = headers; p->input = input; p->output = output; p->output_cap = output_cap;
     p->input_cap = input_cap;
     p->headers_cap = headers_cap;
-    p->method[0] = p->path[0] = p->authority[0] = p->content_length[0] = 0;
+    p->method[0] = p->path[0] = p->authority[0] = p->content_length[0] = p->protocol[0] = 0;
     if (!p->headers) {
         p->headers = malloc(headers_cap);
         p->input = malloc(input_cap);
@@ -146,6 +185,7 @@ static void sweep(session *s) {
         /* Input nobody read still counts against the connection window. */
         if (p->credit && s->h2) nghttp2_session_consume_connection(s->h2, p->credit);
         unmap_file(p);
+        free(p->trailers); p->trailers = NULL;
         if (p->headers && cached_streams < STREAMS && p->output_cap <= OUTPUT_CACHE_CAP - cached_output_bytes) {
             p->next = stream_cache; stream_cache = p; ++cached_streams;
             cached_output_bytes += p->output_cap;
@@ -187,7 +227,10 @@ static int header(stream *p, const uint8_t *name, size_t nn, const uint8_t *valu
         return copy_field(p->path, sizeof(p->path), value, vn);
     }
     if (eq_literal(name, nn, ":authority")) return copy_field(p->authority, sizeof(p->authority), value, vn);
-    if (eq_literal(name, nn, ":scheme")) return eq_literal(value, vn, "https") ? 0 : -1;
+    /* A cleartext connection may come from a proxy that ended the client's TLS. */
+    if (eq_literal(name, nn, ":scheme"))
+        return eq_literal(value, vn, "https") || (!p->owner->ssl && eq_literal(value, vn, "http")) ? 0 : -1;
+    if (eq_literal(name, nn, ":protocol")) return copy_field(p->protocol, sizeof(p->protocol), value, vn);
     if (!nn || name[0] == ':' || eq_literal(name, nn, "connection") || eq_literal(name, nn, "transfer-encoding") ||
         eq_literal(name, nn, "upgrade") || eq_literal(name, nn, "keep-alive") || eq_literal(name, nn, "proxy-connection")) return -1;
     if (eq_literal(name, nn, "host")) {
@@ -219,18 +262,43 @@ static int header(stream *p, const uint8_t *name, size_t nn, const uint8_t *valu
     memcpy(p->headers + p->headers_len, "\r\n", 2); p->headers_len += 2;
     return 0;
 }
+/* Appends one validated trailer field. The request engine decides which names
+ * it accepts; the text must only stay one line per field. */
+static int trailer(stream *p, const uint8_t *name, size_t nn, const uint8_t *value, size_t vn) {
+    if (!p) return 0;
+    if (!p->started || p->request_end || !nn || name[0] == ':' || ++p->trailer_count > 96) return -1;
+    for (size_t i = 0; i < vn; ++i) if (value[i] == 0 || value[i] == '\r' || value[i] == '\n') return -1;
+    if (nn + vn + 4 > HEAD_CAP - p->trailers_len) return -1;
+    /* A body with a declared length has no place for them in HTTP/1.1. */
+    if (!p->chunked) return 0;
+    if (!p->trailers && !(p->trailers = malloc(HEAD_CAP))) return -1;
+    char *out = p->trailers + p->trailers_len;
+    memcpy(out, name, nn); memcpy(out + nn, ": ", 2);
+    memcpy(out + nn + 2, value, vn); memcpy(out + nn + 2 + vn, "\r\n", 2);
+    p->trailers_len += nn + vn + 4;
+    return 0;
+}
 static uint8_t *request_part(uint8_t *out, const void *data, size_t n) {
     memcpy(out, data, n); return out + n;
 }
 static int start_request(stream *p) {
     if (!p || p->started || !*p->method || !*p->path || !*p->authority) return -1;
-    p->chunked = !*p->content_length;
-    const char *framing = p->chunked ? "Transfer-Encoding: chunked\r\n" : "Content-Length: ";
+    p->connect = *p->protocol != 0;
+    if (p->connect) {
+        /* RFC 8441: the WebSocket handshake of HTTP/1.1 without its key; the
+         * bytes that follow are the connection and take no body framing. */
+        if (strcmp(p->method, "CONNECT") || strcmp(p->protocol, "websocket") || *p->content_length) return -1;
+        memcpy(p->method, "GET", 4);
+    }
+    p->chunked = !p->connect && !*p->content_length;
+    const char *framing = p->chunked ? "Transfer-Encoding: chunked\r\n" : p->connect ? "Upgrade: websocket\r\n" : "Content-Length: ";
+    const char *connection = p->connect ? "\r\nConnection: Upgrade\r\n" : "\r\nConnection: close\r\n";
+    size_t connection_len = strlen(connection);
     size_t method_len = strlen(p->method), path_len = strlen(p->path), authority_len = strlen(p->authority);
-    size_t framing_len = p->chunked ? sizeof("Transfer-Encoding: chunked\r\n") - 1 : sizeof("Content-Length: ") - 1;
-    size_t content_len = p->chunked ? 0 : strlen(p->content_length);
+    size_t framing_len = strlen(framing);
+    size_t content_len = strlen(p->content_length);
     size_t n = method_len + 1 + path_len + sizeof(" HTTP/1.1\r\nHost: ") - 1 + authority_len +
-        sizeof("\r\nConnection: close\r\n") - 1 + framing_len + (p->chunked ? 0 : content_len + 2);
+        connection_len + framing_len + (content_len ? content_len + 2 : 0);
     /* Field arrays are bounded and terminated by header(). Preflight the same
      * bridge limit before copying, without a printf parser for every request. */
     if (n + p->headers_len + 2 > HEAD_CAP || n + p->headers_len + 2 > INPUT_CAP) return -1;
@@ -240,9 +308,9 @@ static int start_request(stream *p) {
     out = request_part(out, p->path, path_len);
     out = request_part(out, " HTTP/1.1\r\nHost: ", sizeof(" HTTP/1.1\r\nHost: ") - 1);
     out = request_part(out, p->authority, authority_len);
-    out = request_part(out, "\r\nConnection: close\r\n", sizeof("\r\nConnection: close\r\n") - 1);
+    out = request_part(out, connection, connection_len);
     out = request_part(out, framing, framing_len);
-    if (!p->chunked) {
+    if (content_len) {
         out = request_part(out, p->content_length, content_len);
         out = request_part(out, "\r\n", 2);
     }
@@ -250,7 +318,8 @@ static int start_request(stream *p) {
     out = request_part(out, "\r\n", 2);
     p->input_len = (size_t)(out - p->input);
     session *s = p->owner;
-    p->request = s->open(s->user, p, (struct sockaddr *)&s->peer, (struct sockaddr *)&s->local, 2);
+    p->request = s->open(s->user, p, (struct sockaddr *)&s->peer, (struct sockaddr *)&s->local, 2,
+        (s->ssl ? 0 : OPEN_PLAIN) | (p->connect ? OPEN_CONNECT : 0));
     if (!p->request) return -1;
     p->started = 1;
     return 0;
@@ -302,6 +371,8 @@ void zhttp_stream_commit(void *ptr, size_t n) {
     stream *p = ptr;
     p->output_len += n; p->owner->activity = 1;
 }
+/* The request engine took over an extended CONNECT stream. */
+void zhttp_stream_accept(void *ptr) { ((stream *)ptr)->accepted = 1; }
 void zhttp_stream_finish(void *ptr, int complete) {
     stream *p = ptr;
     /* A response cut short (upstream truncation, timeout, write error) must not
@@ -360,7 +431,9 @@ static int body(stream *p, const uint8_t *data, size_t n) {
 static int end_request(stream *p) {
     if (!p || p->request_end) return 0;
     p->request_end = 1;
-    return p->chunked ? append(p, "0\r\n\r\n", 5) : 0;
+    if (!p->chunked) return 0;
+    if (!p->trailers_len) return append(p, "0\r\n\r\n", 5);
+    return append(p, "0\r\n", 3) || append(p, p->trailers, p->trailers_len) || append(p, "\r\n", 2) ? -1 : 0;
 }
 static nghttp2_ssize h2_read(nghttp2_session *h, int32_t id, uint8_t *buf, size_t len,
                            uint32_t *flags, nghttp2_data_source *source, void *user) {
@@ -428,6 +501,8 @@ static int response_headers(stream *p) {
         memmove(p->output, nl + 1, p->output_len - head); p->output_len -= head;
         return response_headers(p);
     }
+    /* 2xx would tell the client that its tunnel is open (RFC 8441). */
+    if (p->connect && !p->accepted && status[0] == '2') return -1;
     nghttp2_data_provider2 dr = {{.ptr = p}, h2_read};
     if (nghttp2_submit_response2(p->owner->h2, (int32_t)p->id, n2, count, &dr)) return -1;
     p->submitted = 1;
@@ -469,7 +544,8 @@ static int h2_begin(nghttp2_session *h, const nghttp2_frame *f, void *user) {
 static int h2_header(nghttp2_session *h, const nghttp2_frame *f, const uint8_t *n, size_t nn,
                      const uint8_t *v, size_t vn, uint8_t flags, void *user) {
     (void)h; (void)flags;
-    if (f->headers.cat != NGHTTP2_HCAT_REQUEST) return 0; /* trailers already validated by nghttp2 */
+    if (f->headers.cat != NGHTTP2_HCAT_REQUEST) /* trailers; nghttp2 has checked the fields */
+        return trailer(lookup(user, f->hd.stream_id), n, nn, v, vn) ? NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE : 0;
     return header(lookup(user, f->hd.stream_id), n, nn, v, vn) ? NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE : 0;
 }
 static int h2_invalid_header(nghttp2_session *h, const nghttp2_frame *f, const uint8_t *n, size_t nn,
@@ -477,7 +553,15 @@ static int h2_invalid_header(nghttp2_session *h, const nghttp2_frame *f, const u
     (void)h; (void)f; (void)n; (void)nn; (void)v; (void)vn; (void)flags; (void)user;
     return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
 }
+/* The last stream id is final: later streams are the next server's (RFC 9113 6.8). */
+static void final_goaway(session *s) {
+    if (s->draining != 1) return;
+    s->draining = 2;
+    nghttp2_submit_goaway(s->h2, 0, nghttp2_session_get_last_proc_stream_id(s->h2), NGHTTP2_NO_ERROR, NULL, 0);
+}
 static int h2_frame(nghttp2_session *h, const nghttp2_frame *f, void *user) {
+    /* The answer to the PING sent with the notice: the client has seen it. */
+    if (f->hd.type == NGHTTP2_PING && (f->hd.flags & NGHTTP2_FLAG_ACK)) { final_goaway(user); return 0; }
     stream *p = lookup(user, f->hd.stream_id);
     if (!p) return 0;
     int rv = 0;
@@ -539,7 +623,7 @@ static int h2_send_data(nghttp2_session *h, nghttp2_frame *frame, const uint8_t 
      * Buffer ciphertext below SSL, so KeyUpdate and record retry ownership
      * remain with OpenSSL. Small-only connections allocate no extra buffer. */
     if (s->tx) s->h2_large = 1;
-    else if (!s->h2_buffer) {
+    else if (s->ssl && !s->h2_buffer) {
         BIO *buffer = BIO_new(BIO_f_buffer());
         if (!buffer) return NGHTTP2_ERR_CALLBACK_FAILURE;
         if (!BIO_set_write_buffer_size(buffer, 96 * 1024)) {
@@ -572,24 +656,19 @@ static int h2_send_data(nghttp2_session *h, nghttp2_frame *frame, const uint8_t 
 static int flush_h2(session *s) {
     if (s->tx && s->h2_output_pos < s->h2_output_len) zhttp_tx_prepare_write(s->ssl);
     while (s->h2_output_pos < s->h2_output_len) {
-        ERR_clear_error();
-        int r = SSL_write(s->ssl, s->h2_output + s->h2_output_pos,
-                          (int)(s->h2_output_len - s->h2_output_pos));
-        if (r <= 0) {
-            s->h2_write_blocked = 1;
-            return ssl_wait(s->ssl, r) ? 0 : -1;
-        }
+        int r = transport_write(s, s->h2_output + s->h2_output_pos, s->h2_output_len - s->h2_output_pos);
+        if (r <= 0) { s->h2_write_blocked = 1; return r; }
         s->h2_write_blocked = 0;
         s->h2_output_pos += (size_t)r; s->activity = 1;
     }
     s->h2_output_pos = s->h2_output_len = 0;
     return 0;
 }
-void *zhttp_h2_new(SSL *ssl, void *user, open_request open, drive_request drive, close_request close,
+void *zhttp_h2_new(SSL *ssl, int fd, void *user, open_request open, drive_request drive, close_request close,
                    const struct sockaddr *peer, const struct sockaddr *local) {
     session *s = calloc(1, sizeof(*s)); if (!s) return NULL;
-    s->ssl = ssl; s->user = user; s->open = open; s->drive = drive; s->close = close;
-    s->tx = zhttp_tx_attached(ssl);
+    s->ssl = ssl; s->fd = fd; s->user = user; s->open = open; s->drive = drive; s->close = close;
+    s->tx = ssl && zhttp_tx_attached(ssl);
     memcpy(&s->peer, peer, peer->sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6));
     memcpy(&s->local, local, local->sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6));
     nghttp2_session_callbacks *cb = NULL; nghttp2_option *opt = NULL;
@@ -607,8 +686,9 @@ void *zhttp_h2_new(SSL *ssl, void *user, open_request open, drive_request drive,
     nghttp2_option_set_no_auto_window_update(opt, 1);
     if (nghttp2_session_server_new2(&s->h2, cb, s, opt)) goto fail;
     nghttp2_settings_entry settings[] = {{NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, STREAMS},
-        {NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, 8192}, {NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, HEAD_CAP}};
-    if (nghttp2_submit_settings(s->h2, 0, settings, 3)) goto fail;
+        {NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, 8192}, {NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, HEAD_CAP},
+        {NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL, 1}};
+    if (nghttp2_submit_settings(s->h2, 0, settings, sizeof(settings) / sizeof(*settings))) goto fail;
     nghttp2_session_callbacks_del(cb); nghttp2_option_del(opt);
     ++active_sessions;
     return s;
@@ -647,12 +727,27 @@ static __attribute__((noinline)) int finish_buffered_h2(session *s, int activity
     }
     return pending || s->h2_output_len || nghttp2_session_want_read(s->h2) || nghttp2_session_want_write(s->h2) ? 1 + activity : 0;
 }
+/* Bytes read before the session existed (cleartext prior knowledge). */
+int zhttp_h2_feed(void *ptr, const uint8_t *buf, size_t len) {
+    return nghttp2_session_mem_recv2(((session *)ptr)->h2, buf, len) < 0 ? -1 : 0;
+}
+/* Graceful stop. The first call announces it; streams the client opened before
+ * it saw the notice still run. Its PING answer, or a second call when none
+ * comes, fixes the last stream. The session ends when its streams have. */
+void zhttp_h2_shutdown(void *ptr) {
+    session *s = ptr;
+    if (s->draining) { final_goaway(s); return; }
+    s->draining = 1;
+    nghttp2_submit_shutdown_notice(s->h2);
+    nghttp2_submit_ping(s->h2, 0, NULL);
+}
 int zhttp_h2_drive(void *ptr) {
     session *s = ptr; uint8_t buf[16384]; s->activity = 0;
     /* Bound work per tick so a busy connection cannot starve other clients. */
     for (int i = 0; i < 32; ++i) {
-        ERR_clear_error(); int n = SSL_read(s->ssl, buf, sizeof(buf));
-        if (n <= 0) { if (!ssl_wait(s->ssl, n)) return 0; break; }
+        int n = transport_read(s, buf, sizeof(buf));
+        if (n < 0) return 0;
+        if (!n) break;
         s->activity = 1;
         if (nghttp2_session_mem_recv2(s->h2, buf, (size_t)n) < 0) return 0;
     }

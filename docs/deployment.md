@@ -70,7 +70,9 @@ For HTTPS, terminate TLS at an external proxy or build and configure a separate
 
 Run zhttpd in the foreground under your service manager. Supply absolute config
 and prefix paths, create writable log/PID directories, and run as the intended
-OS account: the nginx `user` directive does not switch users in this version.
+OS account. A master started as root changes its workers to the account of the
+nginx [[nginx-configuration#Worker account|`user` directive]]; without that directive,
+and with the other formats, the workers stay root.
 Use the [[getting-started#Process lifecycle|signal commands]] for reload,
 log reopening, and shutdown.
 

@@ -47,6 +47,7 @@ python3 tests/h3_client.py 127.0.0.1 8443 --requests 32 --size 612
 | `recovery.zig` | sent-packet records, RTT, NewReno |
 | `stream.zig` | send/receive stream buffers and flow control |
 | `conn.zig` | connection state machine, frames, timers, migration |
+| `steering.zig` | connection IDs that name their endpoint, inboxes to pass datagrams on |
 | `endpoint.zig` | connection IDs, accept, Version Negotiation, Retry, timer heap, send batching |
 | `udp.zig` | `recvmmsg`/`sendmmsg` with PKTINFO and GSO on Linux, `recvmsg`/`sendmsg` elsewhere |
 | `qpack.zig`, `qpack_tables.zig` | static-table QPACK with Huffman coding |
@@ -64,11 +65,20 @@ datagram in the batch is processed, so that client starts its next round
 while the server works through the other connections' datagrams; the rest
 share the caller's `flush`.
 
+Several endpoints, also in different processes, can serve one address: give them the
+same `config.keys` and a different `config.owner`, and set `ep.forward`. An endpoint
+then hands datagrams of another one's connections to `forward`, and the owner
+takes them with `ep.recvForwarded`. `steering.Mesh` does this with one local socket per
+endpoint, created before the processes fork, and `udp.Socket.receiveForwarded` reads it.
+`config.retry` turns on address validation with Retry.
+
 `Handler` callbacks get a `*h3.Request`: `request` (headers decoded),
 `readable`, `writable` and `aborted`. A request exposes `headers()`, `read()`,
 `ended()`, `sendHeaders()`, `writeData()`, `reserveData()`/`commitData()` for
 zero-copy body writes, `finish()`, `reset()` and `release()`. Every request
-must be released exactly once.
+must be released exactly once. `trailers` is complete once `ended()` is true.
+`protocol` is not empty for an extended CONNECT (RFC 9220); the handler decides
+which protocols it accepts.
 
 `Server.shutdown()` sends GOAWAY with the largest stream id, accepts requests
 already in flight for three PTOs, then refuses new ones and closes each
@@ -79,5 +89,4 @@ connection once its requests finish. A client GOAWAY starts the same drain.
 - Server only; no client role, 0-RTT, server push or DATAGRAM frames.
 - QPACK uses the static table only (dynamic table capacity 0).
 - Congestion control is NewReno; no pacing.
-- Migration is served by the endpoint that owns the connection ID; there is
-  no cross-process steering.
+- Steering between endpoints covers 256 of them.

@@ -59,20 +59,29 @@ pub const Plan = struct {
     body_left: ?u64,
     /// The body is framed as chunks (no length, more DATA may follow).
     chunked: bool,
+    /// Extended CONNECT for a WebSocket (RFC 9220).
+    connect: bool,
     /// No body at all.
     body_end: bool,
     /// Upper bound of the text `emit` writes.
     bound: usize,
 };
 
+/// Whether a field may be copied into HTTP/1.1 text as one line.
+pub fn validField(name: []const u8, value: []const u8) bool {
+    return token(name, true) and safeValue(value);
+}
+
 /// Validates a decoded HTTP/3 request for conversion. `r` provides `method`,
-/// `scheme`, `authority` and `path` slices, `headers()` returning fields
+/// `scheme`, `authority`, `path` and `protocol` slices, `headers()` returning fields
 /// with `name` and `value`, and `ended()`. Null: malformed.
 pub fn plan(r: anytype) ?Plan {
     if (r.method.len == 0 or r.method.len >= 32 or r.path.len == 0 or r.path.len > 8192) return null;
     if (!std.mem.eql(u8, r.scheme, "https")) return null;
     if (!token(r.method, false) or !safeValue(r.authority)) return null;
     if (!safePath(r.path)) return null;
+    const connect = r.protocol.len != 0;
+    if (connect and !std.mem.eql(u8, r.protocol, "websocket")) return null;
     var authority = r.authority;
     var content_length: ?[]const u8 = null;
     var size: usize = r.method.len + r.path.len + authority.len + 64;
@@ -95,6 +104,7 @@ pub fn plan(r: anytype) ?Plan {
         size += f.name.len + f.value.len + 4;
     }
     if (authority.len == 0 or authority.len >= 1024) return null;
+    if (connect and content_length != null) return null;
     if (size > head_cap) return null;
     const ended = r.ended();
     var body_left: ?u64 = null;
@@ -103,11 +113,12 @@ pub fn plan(r: anytype) ?Plan {
         .authority = authority,
         .content_length = content_length,
         .body_left = body_left,
-        .chunked = content_length == null and !ended,
+        .chunked = !connect and content_length == null and !ended,
+        .connect = connect,
         .body_end = content_length == null and ended,
         // `size` counts every variable part plus 64. The fixed text of
-        // `emit` adds at most 69 bytes (Transfer-Encoding and Content-Length
-        // are exclusive), within the 128 added in total.
+        // `emit` adds at most 69 bytes (Transfer-Encoding, Content-Length and
+        // Upgrade are exclusive), within the 128 added in total.
         .bound = size + 64,
     };
 }
@@ -122,12 +133,15 @@ pub fn emit(r: anytype, authority: []const u8, chunked: bool, content_length: ?[
             at.* += bytes.len;
         }
     }.f;
-    put(out, &n, r.method);
+    // The HTTP/1.1 handshake of a WebSocket without its key; the bytes that
+    // follow are the connection and take no body framing.
+    const connect = r.protocol.len != 0;
+    put(out, &n, if (connect) "GET" else r.method);
     put(out, &n, " ");
     put(out, &n, r.path);
     put(out, &n, " HTTP/1.1\r\nHost: ");
     put(out, &n, authority);
-    put(out, &n, "\r\nConnection: close\r\n");
+    put(out, &n, if (connect) "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" else "\r\nConnection: close\r\n");
     if (chunked) put(out, &n, "Transfer-Encoding: chunked\r\n");
     if (content_length) |cl| {
         put(out, &n, "Content-Length: ");
@@ -318,6 +332,7 @@ const FakeRequest = struct {
     scheme: []const u8 = "https",
     authority: []const u8 = "example.com",
     path: []const u8 = "/",
+    protocol: []const u8 = "",
     fields: []const Field = &.{},
     done: bool = true,
 
@@ -405,6 +420,21 @@ test "request: body framing follows content-length and stream end" {
     try t.expectEqual(@as(?u64, 0), pe.body_left);
 }
 
+test "request: extended CONNECT becomes a WebSocket upgrade" {
+    var out: [512]u8 = undefined;
+    var pb: [256]u8 = undefined;
+    var req: request.Request = .{};
+    const r: FakeRequest = .{ .method = "CONNECT", .protocol = "websocket", .path = "/chat", .done = false, .fields = &.{
+        .{ .name = "sec-websocket-version", .value = "13" },
+    } };
+    const p = try roundTrip(&r, &out, &req, &pb);
+    try t.expect(p.connect and !p.chunked and !p.body_end and p.body_left == null);
+    try t.expect(req.method == .GET and !req.chunked and req.content_length == null);
+    try t.expectEqualStrings("/chat", req.path);
+    try t.expectEqualStrings("websocket", req.header("upgrade").?);
+    try t.expectEqualStrings("Upgrade", req.header("connection").?);
+}
+
 test "request: host field supplies or must match the authority" {
     var out: [512]u8 = undefined;
     var pb: [256]u8 = undefined;
@@ -457,6 +487,8 @@ test "request: malformed or smuggling requests are rejected" {
         .{ .fields = &.{.{ .name = "content-length", .value = "1 " }} },
         .{ .fields = &.{.{ .name = "content-length", .value = rep('1', 20) }} },
         .{ .fields = &.{ .{ .name = "content-length", .value = "1" }, .{ .name = "content-length", .value = "1" } } },
+        .{ .method = "CONNECT", .protocol = "connect-udp" },
+        .{ .method = "CONNECT", .protocol = "websocket", .fields = &.{.{ .name = "content-length", .value = "1" }} },
     };
     for (bad, 0..) |r, i| {
         if (plan(&r) != null) {

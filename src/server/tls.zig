@@ -4,6 +4,7 @@ const build_options = @import("build_options");
 const config = @import("../http/config.zig");
 const acme = @import("acme");
 const Diag = @import("../http/diag.zig").Diag;
+const addr_mod = @import("../http/addr.zig");
 const PasswordFile = @import("password_file.zig").PasswordFile;
 const builtin = @import("builtin");
 
@@ -333,6 +334,7 @@ fn lastError(buf: []u8) []const u8 {
 /// Only managed certificate loading is deferred; all other TLS options and
 /// unrelated certificate/key pairs are checked normally.
 pub fn validateConfig(gpa: std.mem.Allocator, cfg: *const config.Config, diag: *Diag) !void {
+    for (cfg.upstream_tls) |t| SSL_CTX_free(try makeUpstreamContext(gpa, t, diag));
     // Encryption must be ready before any ACME request, even without a cert yet.
     for (cfg.acme) |ac| if (ac.encrypt_key) {
         var passwords: PasswordFile = .{};
@@ -671,6 +673,109 @@ fn socketReadCallback(bio: *BIO, operation: c_int, _: ?[*]const u8, requested: u
         state.ready = false;
     }
     return result;
+}
+
+const upstream = struct {
+    extern "c" fn TLS_client_method() *const SSL_METHOD;
+    extern "c" fn SSL_CTX_set_verify(ctx: *SSL_CTX, mode: c_int, cb: ?*const anyopaque) void;
+    extern "c" fn SSL_CTX_set_default_verify_paths(ctx: *SSL_CTX) c_int;
+    extern "c" fn SSL_CTX_load_verify_locations(ctx: *SSL_CTX, file: ?[*:0]const u8, dir: ?[*:0]const u8) c_int;
+    extern "c" fn SSL_set_connect_state(ssl: *SSL) void;
+    extern "c" fn SSL_do_handshake(ssl: *SSL) c_int;
+    extern "c" fn SSL_set1_host(ssl: *SSL, name: [*:0]const u8) c_int;
+    extern "c" fn SSL_get0_param(ssl: *SSL) ?*anyopaque;
+    extern "c" fn X509_VERIFY_PARAM_set1_ip_asc(param: *anyopaque, ip: [*:0]const u8) c_int;
+    extern "c" fn SSL_get_verify_result(ssl: *const SSL) c_long;
+    extern "c" fn X509_verify_cert_error_string(code: c_long) [*:0]const u8;
+    // A macro over SSL_ctrl in OpenSSL, a function in AWS-LC.
+    extern "c" fn SSL_ctrl(ssl: *SSL, cmd: c_int, larg: c_long, parg: ?*const anyopaque) c_long;
+    extern "c" fn SSL_set_tlsext_host_name(ssl: *SSL, name: [*:0]const u8) c_int;
+
+    /// Where systems keep their certificate bundle. The library's own default is the
+    /// directory it was built for, which is empty in a bundled build.
+    const bundles = [_][:0]const u8{
+        "/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu, Arch, Gentoo
+        "/etc/pki/tls/certs/ca-bundle.crt", // Fedora, RHEL
+        "/etc/ssl/ca-bundle.pem", // openSUSE
+        "/etc/ssl/cert.pem", // macOS, Alpine, FreeBSD, OpenBSD
+    };
+};
+
+/// Client context for one group of `https://` upstreams.
+pub fn makeUpstreamContext(gpa: std.mem.Allocator, t: *const config.UpstreamTls, diag: *Diag) !*SSL_CTX {
+    if (!enabled) {
+        diag.add(.emerg, null, 0, "https upstreams require a build with TLS (-Dtls=true)", .{});
+        return error.TlsConfig;
+    }
+    var ebuf: [256]u8 = undefined;
+    ERR_clear_error();
+    const ctx = SSL_CTX_new(upstream.TLS_client_method()) orelse return error.TlsInit;
+    errdefer SSL_CTX_free(ctx);
+    _ = SSL_CTX_ctrl(ctx, SSL_CTRL_MODE, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS, null);
+    _ = SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, null);
+    if (!t.verify) return ctx;
+    if (t.ca_file) |path| {
+        const file = try gpa.dupeSentinel(u8, path, 0);
+        defer gpa.free(file);
+        if (upstream.SSL_CTX_load_verify_locations(ctx, file, null) != 1) {
+            diag.add(.emerg, null, 0, "cannot load trusted certificates \"{s}\": {s}", .{ path, lastError(&ebuf) });
+            return error.TlsConfig;
+        }
+    } else if (!systemCertificates(ctx)) {
+        diag.add(.emerg, null, 0, "no system certificate bundle found to check https upstreams; name one in \"proxy_ssl_trusted_certificate\" or SSL_CERT_FILE", .{});
+        return error.TlsConfig;
+    }
+    upstream.SSL_CTX_set_verify(ctx, 1, null); // SSL_VERIFY_PEER
+    return ctx;
+}
+
+fn systemCertificates(ctx: *SSL_CTX) bool {
+    if (std.c.getenv("SSL_CERT_FILE") != null or std.c.getenv("SSL_CERT_DIR") != null) return upstream.SSL_CTX_set_default_verify_paths(ctx) == 1;
+    for (upstream.bundles) |file| if (upstream.SSL_CTX_load_verify_locations(ctx, file, null) == 1) return true;
+    ERR_clear_error();
+    return false;
+}
+
+pub fn freeContext(ctx: *SSL_CTX) void {
+    SSL_CTX_free(ctx);
+}
+
+/// Client side of a connection to the upstream `name`, a host name or an IP address.
+pub fn newUpstreamConn(t: *const config.UpstreamTls, fd: c_int, name: [:0]const u8) ?*SSL {
+    // An empty name would switch the check of the name off, and a NUL would shorten it.
+    if (name.len == 0 or std.mem.indexOfScalar(u8, name, 0) != null) return null;
+    const ssl = SSL_new(t.ctx orelse return null) orelse return null;
+    const is_ip = addr_mod.parseIp4(name) != null or addr_mod.parseIp6(name) != null;
+    var ok = SSL_set_fd(ssl, fd) == 1;
+    // An address is never sent as a server name (RFC 6066).
+    if (ok and t.server_name and !is_ip) ok = if (aws_lc)
+        upstream.SSL_set_tlsext_host_name(ssl, name) == 1
+    else
+        upstream.SSL_ctrl(ssl, 55, 0, name.ptr) == 1; // SSL_CTRL_SET_TLSEXT_HOSTNAME
+    if (ok and t.verify) ok = if (is_ip)
+        upstream.X509_VERIFY_PARAM_set1_ip_asc(upstream.SSL_get0_param(ssl).?, name) == 1
+    else
+        upstream.SSL_set1_host(ssl, name) == 1;
+    if (!ok) {
+        SSL_free(ssl);
+        return null;
+    }
+    upstream.SSL_set_connect_state(ssl);
+    return ssl;
+}
+
+pub fn upstreamHandshake(ssl: *SSL) IoResult {
+    if (!aws_lc) ERR_clear_error();
+    const r = upstream.SSL_do_handshake(ssl);
+    if (r == 1) return .{ .ok = 0 };
+    return classify(ssl, r);
+}
+
+/// Why a handshake failed: the certificate check, or the library's own error.
+pub fn handshakeError(ssl: *SSL, buf: []u8) []const u8 {
+    const code = upstream.SSL_get_verify_result(ssl);
+    if (code != 0) return std.mem.span(upstream.X509_verify_cert_error_string(code));
+    return lastError(buf);
 }
 
 pub const IoResult = union(enum) { ok: usize, want_read, want_write, eof, err };

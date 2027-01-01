@@ -513,14 +513,18 @@ websocket = true
 | `http.root` | Static-file root; URI `/assets/a.css` looks up `ROOT/assets/a.css` |
 | `http.response` | Fallback 200 response text; incompatible with `http.root` and a prefix route `/` |
 | `http.index` | Index file name; default `index.html` |
-| `http.http2` | HTTP/2 over TLS and ALPN; default false |
+| `http.http2` | HTTP/2 over TLS and ALPN, or without TLS by prior knowledge; default false |
 | `http.http3` | Extra QUIC/UDP listener on the same addresses and ports; default false |
+| `http.quic_retry` | Validates the address of new HTTP/3 clients; requires `http3`; default false |
 | `http.alt_svc` | `true` tells clients about HTTP/3, a string sets the header value; default false |
 | `http.max_body_size` | Maximum request body size in bytes; default 1048576; 0 removes the limit |
 | `http.keepalive_timeout_ms` | Keep-alive and idle WebSocket timeout; default 75000 |
 | `routes.path` | Required path, starting with `/` |
 | `routes.match` | `prefix` by default or `exact`; exact wins, then the longest prefix |
 | `routes.status` | 200–599, only with `response`; default 200 |
+| `routes.proxy` | `http://` or `https://` URL, or `host:port`; the certificate of an `https://` upstream is always checked |
+| `routes.proxy_ca` | File of the certificates trusted for this `https://` upstream; default the system's |
+| `routes.upstream_keepalive` | Idle connections that each worker keeps to this upstream; default 32 for `proxy` and 0 for `fastcgi` |
 
 Each route has **exactly one** action: `response`, `root`, `proxy`,
 `websocket=true`, `fastcgi` or `wsgi`. Unknown fields and repeated routes of
@@ -569,10 +573,10 @@ response = "https://example.com/"
 - **Tables.** `[http.servers.tls]` and `[[http.servers.routes]]` belong to the
   `[[http.servers]]` above them.
 - **Common settings.** A server takes what it does not set itself from `[http]`:
-  `index`, `http2`, `http3`, `alt_svc`, `max_body_size`, the timeouts and the
+  `index`, `http2`, `http3`, `quic_retry`, `alt_svc`, `max_body_size`, the timeouts and the
   [[http-application#Native TOML settings|policies]], including JWT and CORS.
   Addresses, names, content, `health_path` and certificates are never inherited. A
-  server without a certificate ignores inherited `http2`, `http3` and `alt_svc`.
+  server without a certificate ignores inherited `http2`, `http3`, `quic_retry` and `alt_svc`.
 - **`[http]` without `listen`** is no server and holds only these common settings.
 - **Names.** `server_names` takes host names and `*.example.com`, which stands for all
   subdomains but not for `example.com`. An exact name wins, then the longest
@@ -600,9 +604,11 @@ certificate = "certs/fullchain.pem"
 key = "certs/key.pem"
 ```
 
-Both TLS paths are required together. HTTP/2 and HTTP/3 require TLS and a
-`mise run build` binary. HTTP/2 without TLS (h2c), WebSocket extended CONNECT,
-server push, and passing request trailers to handlers are not implemented yet.
+Both TLS paths are required together. HTTP/2 and HTTP/3 require a
+`mise run build` binary, and HTTP/3 requires TLS. A server without a certificate that
+sets `http2 = true` itself serves clients that start with HTTP/2 directly (prior
+knowledge). `quic_retry = true` validates the address of new HTTP/3 clients. See
+[[http2-http3]] for both, WebSocket over HTTP/2 and HTTP/3, and what is left out.
 
 Browsers find HTTP/3 through the `Alt-Svc` header. `alt_svc = true` adds
 `Alt-Svc: h3=":PORT"; ma=86400` to every response, with the port the client
@@ -622,13 +628,20 @@ path = "/app/"
 wsgi = "127.0.0.1:9002"
 ```
 
-FastCGI v1, Responder role: TCP, a separate connection per request, the
-request body is buffered within `max_body_size`, and the response is
+`fastcgi` and `wsgi` take `host:port` or `unix:PATH`; a relative path is resolved
+like the other paths of the file.
+
+FastCGI v1, Responder role: the request body is buffered within `max_body_size`, and the response is
 streamed. PARAMS, STDIN, STDOUT, STDERR (drained, not turned into the
 response), END_REQUEST, CGI `Status`, Content-Type and Content-Length are
 supported. A connection or protocol error yields 502, a timeout 504; after the
-response has started the connection is closed. Unix sockets, multiplexing and
-reuse of FastCGI connections are not implemented.
+response has started the connection is closed. Multiplexing is not implemented.
+
+By default each request has its own connection. `upstream_keepalive` (in nginx
+files `fastcgi_keep_conn on`) reuses FastCGI connections one request after another.
+PHP-FPM and similar managers bind a process to every open connection, idle ones
+too, so keep the number of processes above `upstream_keepalive` times the number of
+workers. The bundled WSGI gateway always gets a connection per request.
 
 `SCRIPT_FILENAME` is built from `http.root` and the normalised URI. A Proxy
 header is not turned into HTTP_PROXY. For WSGI, SCRIPT_NAME is empty and

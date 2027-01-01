@@ -54,7 +54,7 @@ fn hashPart(h: *Sha256, value: []const u8) void {
     h.update(&len);
     h.update(value);
 }
-fn prepare(cn: *Conn, identity: ?app.auth.Identity) !?*ReplayCache.Entry {
+fn prepare(cn: *Conn, identity: ?app.auth.Identity, trailers: []const @import("../http/request.zig").Header) !?*ReplayCache.Entry {
     if (!cn.ctx.conf.idempotency or cn.req.method == .GET or cn.req.method == .HEAD or cn.req.method == .OPTIONS) return null;
     const key = cn.req.header("idempotency-key") orelse return error.BadRequest;
     if (key.len == 0 or key.len > 128) return error.BadRequest;
@@ -92,6 +92,10 @@ fn prepare(cn: *Conn, identity: ?app.auth.Identity) !?*ReplayCache.Entry {
         hashPart(&fh, h.name);
         hashPart(&fh, h.value);
     }
+    for (trailers) |h| {
+        hashPart(&fh, h.name);
+        hashPart(&fh, h.value);
+    }
     if (identity) |id| hashPart(&fh, id.scope);
     return cn.w.replays.reserve(cn.w.gpa, cn.w.now_ms, kh.finalResult(), fh.finalResult());
 }
@@ -122,7 +126,7 @@ fn errorResponse(ctx: *app.Context, status: u16) !void {
 }
 fn invoke(ctx: *app.Context, runtime_data: ?*anyopaque) anyerror!void {
     const cn: *Conn = @ptrCast(@alignCast(runtime_data.?));
-    const entry = prepare(cn, ctx.identity) catch |err| return errorResponse(ctx, if (err == error.BadRequest) 400 else if (err == error.Conflict) 409 else 503);
+    const entry = prepare(cn, ctx.identity, ctx.trailers) catch |err| return errorResponse(ctx, if (err == error.BadRequest) 400 else if (err == error.Conflict) 409 else 503);
     if (entry) |e| {
         if (e.response) |response| {
             // Only replay the handler's result. Before/after middleware runs anew,
@@ -164,7 +168,8 @@ fn invoke(ctx: *app.Context, runtime_data: ?*anyopaque) anyerror!void {
     }
 }
 pub fn run(cn: *Conn) void {
-    var ctx: app.Context = .{ .allocator = cn.appAllocator(), .request = cn.req, .body = cn.body.items, .now = cn.w.wall_sec, .identity = cn.identity };
+    const trailers = app.parseTrailers(cn.appAllocator(), cn.trailers.items) catch |err| return handler.finalize(cn, app.errorStatus(err));
+    var ctx: app.Context = .{ .allocator = cn.appAllocator(), .request = cn.req, .body = cn.body.items, .now = cn.w.wall_sec, .identity = cn.identity, .trailers = trailers };
     var next: app.Next = .{ .app = cn.ctx.conf.application.?, .terminal = .{ .call = invoke, .data = cn } };
     next.run(&ctx) catch |err| {
         errorResponse(&ctx, app.errorStatus(err)) catch return handler.finalize(cn, 500);
