@@ -26,6 +26,8 @@ const simple = std.StaticStringMap(Var).initComptime(.{
     .{ "server_addr", .server_addr },
     .{ "server_port", .server_port },
     .{ "remote_addr", .remote_addr },
+    .{ "binary_remote_addr", .binary_remote_addr },
+    .{ "remote_user", .remote_user },
     .{ "remote_port", .remote_port },
     .{ "document_root", .document_root },
     .{ "realpath_root", .realpath_root },

@@ -26,8 +26,11 @@ still covers serving through each adapter end to end.
 ## nginx
 
 Supported coverage includes the existing routing, static files, proxy, access
-rules, rewrite, include, HTTP/2, QUIC listeners and TLS. The full table is
-`zhttpd --directives`.
+rules, `auth_basic`, `limit_req`, `gzip`, `user`, rewrite, include, HTTP/2, QUIC
+listeners and TLS. The full table is `zhttpd --directives`.
+`auth_request` and `ssl_verify_client` are errors even without `--strict`, because the
+server would be open without them. Limits of each:
+[[nginx-configuration#Access control]] and the sections after it.
 Upstreams: weights, backups, failure limits, connection reuse, `https://` with
 certificate checks and Unix sockets, described in
 [[nginx-configuration#HTTP reverse proxy]].

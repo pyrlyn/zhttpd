@@ -124,7 +124,36 @@ pub const Stmt = union(enum) {
 pub const IfModifiedSince = enum { off, exact, before };
 pub const ServerTokens = enum { on, off, build };
 
-pub const LimitExcept = struct { methods: []const []const u8, access: []AccessRule };
+/// `auth_basic` and `auth_basic_user_file`; both must be set to protect anything.
+pub const BasicAuth = struct {
+    /// Null when unset or `off`.
+    realm: ?Expr = null,
+    user_file: ?Expr = null,
+};
+
+pub const LimitExcept = struct {
+    methods: []const []const u8,
+    access: []AccessRule,
+    /// What the block changes of the location's `auth_basic`.
+    auth: BasicAuth = .{},
+    auth_set: bool = false,
+};
+
+pub const Satisfy = enum { all, any };
+
+/// `limit_req_zone`: one limiter shared by every worker and location that names it.
+pub const LimitZone = struct {
+    name: []const u8,
+    /// A request whose key is empty is not limited.
+    key: Expr,
+    slots: usize,
+    /// Microseconds one request takes from the rate.
+    interval_us: u64,
+    /// Mapped before the workers start; without it every request is refused.
+    limiter: @import("limiter.zig").Limiter = .{},
+};
+
+pub const LimitReq = struct { zone: *LimitZone, burst: u32 };
 
 pub const Cors = struct { origins: []const []const u8 = &.{}, methods: []const []const u8 = &.{ "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS" }, headers: []const []const u8 = &.{ "Content-Type", "Authorization" }, credentials: bool = false, max_age: u32 = 600 };
 
@@ -136,6 +165,14 @@ pub const LocConf = struct {
     rate_limit: u32 = 0, // requests per second per peer IP per worker
     rate_burst: u32 = 1,
     gzip: bool = false,
+    /// Null is the native set of text types; `*` in the list is any type.
+    gzip_types: ?[]const []const u8 = null,
+    gzip_min_length: u64 = 256,
+    limit_reqs: []LimitReq = &.{},
+    limit_req_status: u16 = 503,
+    limit_req_dry_run: bool = false,
+    basic_auth: BasicAuth = .{},
+    satisfy: Satisfy = .all,
     json_errors: bool = false,
     health: bool = false,
     idempotency: bool = false,
@@ -361,15 +398,59 @@ pub const Config = struct {
     upstream_tls: []*UpstreamTls = &.{},
     maps: []Map = &.{},
     log_formats: []*LogFormat = &.{},
+    limit_zones: []*LimitZone = &.{},
+    /// Account the workers switch to; null keeps the master's.
+    user: ?@import("../os.zig").Identity = null,
     /// largest open_file_cache max= anywhere in the config (per-worker cache size)
     open_file_cache_max: u32 = 0,
     ignored_count: usize = 0,
     unknown_count: usize = 0,
 
     pub fn deinit(c: *Config) void {
+        for (c.limit_zones) |zone| zone.limiter.deinit();
         for (c.retained_arenas) |*a| a.deinit();
         if (c.source_arena) |*a| a.deinit();
         c.arena.deinit();
+    }
+
+    /// Every log file the workers write to, without duplicates or the standard streams.
+    pub fn logPaths(c: *const Config, a: std.mem.Allocator) ![]const []const u8 {
+        var paths: std.StringArrayHashMapUnmanaged(void) = .empty;
+        defer paths.deinit(a);
+        try putLog(&paths, a, c.error_log.path);
+        for (c.servers) |srv| {
+            try collectLogs(&paths, a, srv.conf);
+            try collectStmtLogs(&paths, a, srv.stmts);
+            for ([_][]*Location{ srv.locations, srv.named }) |locs| try collectLocationLogs(&paths, a, locs);
+        }
+        return a.dupe([]const u8, paths.keys());
+    }
+
+    const LogSet = std.StringArrayHashMapUnmanaged(void);
+
+    fn putLog(set: *LogSet, a: std.mem.Allocator, path: []const u8) !void {
+        for ([_][]const u8{ "stderr", "/dev/stderr", "/dev/stdout" }) |stream| if (std.mem.eql(u8, path, stream)) return;
+        try set.put(a, path, {});
+    }
+
+    fn collectLogs(set: *LogSet, a: std.mem.Allocator, lc: *const LocConf) !void {
+        if (lc.access_logs) |logs| for (logs) |log| try putLog(set, a, log.path);
+        if (lc.error_log) |log| try putLog(set, a, log.path);
+    }
+
+    fn collectStmtLogs(set: *LogSet, a: std.mem.Allocator, stmts: []const Stmt) error{OutOfMemory}!void {
+        for (stmts) |st| if (st == .if_) {
+            if (st.if_.conf) |lc| try collectLogs(set, a, lc);
+            try collectStmtLogs(set, a, st.if_.body);
+        };
+    }
+
+    fn collectLocationLogs(set: *LogSet, a: std.mem.Allocator, locs: []const *Location) error{OutOfMemory}!void {
+        for (locs) |loc| {
+            try collectLogs(set, a, loc.conf);
+            try collectStmtLogs(set, a, loc.stmts);
+            try collectLocationLogs(set, a, loc.children);
+        }
     }
 
     pub fn findMap(c: *const Config, name: []const u8) ?*const Map {

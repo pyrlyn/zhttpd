@@ -4,6 +4,9 @@ const Conn = @import("conn.zig").Conn;
 const handler = @import("handler.zig");
 const auth = @import("../http/auth.zig");
 const config = @import("../http/config.zig");
+const vars = @import("vars.zig");
+const basic_auth = @import("basic_auth.zig");
+const Limiter = @import("../http/limiter.zig").Limiter;
 pub fn methodAllowed(methods: []const []const u8, method: []const u8) bool {
     if (methods.len == 0) return true;
     for (methods) |m| if (std.mem.eql(u8, m, method) or (std.mem.eql(u8, method, "HEAD") and std.mem.eql(u8, m, "GET"))) return true;
@@ -121,40 +124,71 @@ pub fn check(cn: *Conn) bool {
     }
     return true;
 }
-/// Bounded token buckets. Colliding active peers are rejected, never evicted.
+/// Per-worker state of the native `rate_limit`. Colliding active peers are rejected, never evicted.
 pub const Rates = struct {
-    const Bucket = struct { key: u64 = 0, time: i64 = 0, credit: u64 = 0, rate: u32 = 0, capacity: u64 = 0, used: bool = false };
-    const Table = [4096]Bucket;
-    /// Allocated by the first limited request: most workers never limit.
-    buckets: ?*Table = null,
+    const slots = 4096;
+    /// Mapped by the first limited request: most workers never limit.
+    limiter: Limiter = .{},
     pub fn deinit(r: *Rates) void {
-        if (r.buckets) |t| std.heap.page_allocator.destroy(t);
-        r.buckets = null;
+        r.limiter.deinit();
     }
-    pub fn allow(r: *Rates, key: u64, now: i64, rate: u32, burst: u32) bool {
-        const table = r.buckets orelse blk: {
-            // Without a table nothing can be counted, so nothing is allowed.
-            const t = std.heap.page_allocator.create(Table) catch return false;
-            t.* = @splat(.{});
-            r.buckets = t;
-            break :blk t;
-        };
-        const b = &table[key % table.len];
-        const cap = @as(u64, @max(1, burst)) * 1000;
-        const elapsed: u64 = @intCast(@max(0, now - b.time));
-        const credit = @min(b.capacity, b.credit +| (elapsed *| b.rate));
-        if (b.used and b.key != key and credit < b.capacity) return false;
-        b.credit = if (!b.used or b.key != key) cap else credit;
-        b.time = now;
-        b.rate = rate;
-        b.capacity = cap;
-        b.key = key;
-        b.used = true;
-        if (b.credit < 1000) return false;
-        b.credit -= 1000;
-        return true;
+    pub fn allow(r: *Rates, key: u64, now_ms: i64, rate: u32, burst: u32) bool {
+        // Without a table nothing can be counted, so nothing is allowed.
+        if (r.limiter.slots.len == 0) r.limiter = Limiter.init(slots, false) catch return false;
+        return r.limiter.allow(key, microseconds(now_ms), std.time.us_per_s / @as(u64, rate), burst);
     }
 };
+fn microseconds(ms: i64) u64 {
+    return @as(u64, @intCast(@max(0, ms))) * std.time.us_per_ms;
+}
+/// nginx's pre-access phase: `limit_req`, once per request.
+pub fn limited(cn: *Conn) bool {
+    const lc = cn.ctx.conf;
+    if (lc.limit_reqs.len == 0 or cn.ctx.limited) return false;
+    cn.ctx.limited = true;
+    for (lc.limit_reqs) |limit| {
+        const zone = limit.zone;
+        const key = vars.eval(cn.arena(), cn.ctx, zone.key) catch {
+            handler.finalize(cn, 500);
+            return true;
+        };
+        if (key.len == 0) continue;
+        // nginx lets `burst` requests exceed the rate, on top of the one the rate allows.
+        if (zone.limiter.allow(zone.limiter.hash(key), microseconds(cn.w.now_ms), zone.interval_us, limit.burst +| 1)) continue;
+        cn.w.errlog(.err, "limiting requests{s} by zone \"{s}\"", .{ if (lc.limit_req_dry_run) ", dry run," else "", zone.name });
+        if (lc.limit_req_dry_run) continue;
+        handler.finalize(cn, lc.limit_req_status);
+        return true;
+    }
+    return false;
+}
+const Rule = enum { allowed, denied, none };
+fn matchRules(cn: *Conn, rules: []const config.AccessRule) Rule {
+    for (rules) |r| if (r.all or r.cidr.contains(cn.peer)) return if (r.allow) .allowed else .denied;
+    return .none;
+}
+/// nginx's access phase: `allow`/`deny`, `limit_except`, `auth_basic` and `satisfy`.
+/// Returns the status that ends the request, null when it may go on.
+pub fn denied(cn: *Conn) ?u16 {
+    const lc = cn.ctx.conf;
+    var rule = matchRules(cn, lc.access);
+    var auth_conf = lc.basic_auth;
+    if (lc.limit_except) |le| if (!methodAllowed(le.methods, cn.req.method_raw)) {
+        const inner = matchRules(cn, le.access);
+        if (inner == .denied or rule == .none) rule = inner;
+        if (le.auth_set) auth_conf.realm = le.auth.realm;
+        if (le.auth.user_file) |file| auth_conf.user_file = file;
+    };
+    if (rule == .allowed and lc.satisfy == .any) return null;
+    if (rule == .denied and lc.satisfy == .all) return forbidden(cn);
+    const realm = vars.eval(cn.arena(), cn.ctx, auth_conf.realm orelse return if (rule == .denied) forbidden(cn) else null) catch return 500;
+    if (std.mem.eql(u8, realm, "off")) return if (rule == .denied) forbidden(cn) else null;
+    return basic_auth.check(cn, realm, auth_conf.user_file);
+}
+fn forbidden(cn: *Conn) u16 {
+    cn.w.errlog(.err, "access forbidden by rule", .{});
+    return 403;
+}
 test "rate refill, burst and collisions cannot bypass quota" {
     var rates: Rates = .{};
     defer rates.deinit();
