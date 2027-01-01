@@ -55,7 +55,9 @@ runtime with its own configuration.
 RFC 6455: handshake v13, masked client frames, text/binary, fragmentation,
 ping/pong, close, and checks of UTF-8, control frames and lengths. The
 maximum message is 64 KiB and the output queue is 128 KiB. There is no
-permessage-deflate, subprotocol negotiation, or HTTP/2/3 extended CONNECT.
+permessage-deflate or subprotocol negotiation. The HTTP runtime also accepts
+the same handlers over HTTP/2 and HTTP/3 (extended CONNECT, see
+[[http2-http3#WebSocket]]); `tests/protocol_gaps_e2e.py` checks that.
 Native `websocket=true` selects the echo handler; application logic is
 attached through SDK callbacks.
 

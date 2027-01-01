@@ -57,6 +57,11 @@ GET/HEAD; PUT/DELETE do not modify the filesystem. CONNECT tunnelling and TRACE
 reflection are not provided.
 
 `Context.request` exposes headers, raw method, normalized path and raw query.
+`Context.trailers` holds the fields sent after the body, and `trailer(name)` finds
+one of them, for example a checksum of the body. They never mix with the request's
+headers. Fields that must be known before the body are left out: framing, `Host`,
+credentials, cookies, conditions, `X-Forwarded-*` and the content format. A
+malformed trailer refuses the request with 400.
 `Context.body` is the complete decoded request body. `query()` and URL-encoded
 `form()` decode `%XX` and `+`, preserve case and repeated names, and return up to
 256 fields. `json()` requires `application/json` and returns `std.json.Value`.

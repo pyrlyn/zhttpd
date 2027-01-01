@@ -38,7 +38,9 @@ flowchart TD
   event loop with a pool of connections, timers and log files. Workers inherit the
   listening sockets. On Linux a `reuseport` listener gets one socket per worker; otherwise the
   socket is shared. A QUIC listener that is not per-worker is served by worker 0 only, because
-  each QUIC socket has exactly one engine.
+  each QUIC socket has exactly one engine. Connection IDs name the engine that issued them, and
+  an engine passes a datagram that belongs to another one to that engine's inbox
+  ([`modules/quic/src/steering.zig`](../modules/quic/src/steering.zig)).
 - **Child and companion processes.** The ACME client (lego) is executed by the master. The WSGI
   gateway ([`modules/wsgi/server.py`](../modules/wsgi/server.py)) and the Raft companion
   ([`modules/raft`](../modules/raft/README.md)) are separate programs that are started on their
@@ -126,7 +128,8 @@ flowchart LR
   HTTP/1.1 byte stream and converts the engine's HTTP/1.x response head back into QPACK fields
   ([`src/server/h3_head.zig`](../src/server/h3_head.zig)). QUIC itself is the in-tree zquic
   package, whose TLS 1.3 handshake runs through OpenSSL's QUIC TLS callbacks.
-- **WebSocket**: an HTTP/1.1 Upgrade hands the connection to
+- **WebSocket**: an HTTP/1.1 Upgrade, or an extended CONNECT stream of HTTP/2 or HTTP/3 that
+  the transports present as one, hands the connection to
   [`src/server/websocket.zig`](../src/server/websocket.zig), which drives the framing module in
   [`src/websocket.zig`](../src/websocket.zig).
 
@@ -138,7 +141,9 @@ A reload, whether requested by `SIGHUP` or by the configuration watcher
 ([`src/config_watch.zig`](../src/config_watch.zig)), loads and validates a candidate
 configuration in the master. If it fails, the running generation stays. If it succeeds, the
 master opens the sockets the new configuration needs, forks a new generation of workers and
-sends `SIGQUIT` to the previous one, which finishes its connections and exits. The watcher is
+sends `SIGQUIT` to the previous one, which finishes its connections and exits. QUIC sockets keep
+their number across generations: the newest worker of a socket reads it and passes on what belongs
+to older ones, and if it exits first the next older one reads it again. The watcher is
 content-based, so a save that keeps size and modification time is still noticed. Details and
 limits: [[configuration#Automatic reload]].
 

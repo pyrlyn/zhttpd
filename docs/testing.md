@@ -40,7 +40,10 @@ E2E subset and ACME/watcher details are in [[development|Development]].
 
 The E2E suite starts actual binaries and tests HTTP/1.1 fallback, h2 and aioquic
 HTTP/3 clients, multiplexing, cancellation, malformed requests, static/HEAD,
-large uploads, proxy, upstream choice, reuse and certificate checks, ACLs, limits, vhosts, reload and shutdown. It also tests
+large uploads, proxy, upstream choice, reuse and certificate checks, ACLs, limits, vhosts, reload and shutdown.
+`tests/protocol_gaps_e2e.py` (`zig build test-protocol-gaps`) covers HTTP/2 without
+TLS, WebSocket over HTTP/2 and HTTP/3, request trailers, QUIC Retry, clients that
+move to another worker's socket, and requests that finish during a reload. The suite also tests
 all config adapters and module gates, log contents/escaping/USR1 reopening,
 the nginx access directives (authentication, rate limit over several workers, gzip,
 refused directives; the change of account only when the tests run as root),

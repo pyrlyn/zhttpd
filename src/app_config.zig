@@ -39,6 +39,7 @@ const Native = struct {
     index: []const u8 = "index.html",
     http2: bool = false,
     http3: bool = false,
+    quic_retry: bool = false,
     certificate: ?[]const u8 = null,
     key: ?[]const u8 = null,
     password_file: ?[]const u8 = null,
@@ -277,7 +278,7 @@ const Toml = struct {
                 if (std.mem.eql(u8, key, "auto_reload")) result.auto_reload = try p.boolean(v) else if (std.mem.eql(u8, key, "compatibility")) result.compatibility = std.meta.stringToEnum(Compatibility, try p.string(v)) orelse return p.fail("compatibility must be self, nginx, apache, litespeed or caddy", .{}) else if (std.mem.eql(u8, key, "config")) result.config = try p.string(v) else if (std.mem.eql(u8, key, "prefix")) result.prefix = try p.string(v) else if (std.mem.eql(u8, key, "pid")) result.pid = try p.string(v) else if (std.mem.eql(u8, key, "error_log")) result.error_log = try p.string(v) else return p.fail("unknown server setting {s}", .{key});
             } else if (std.mem.eql(u8, section, "http")) {
                 result.has_http = true;
-                if (std.mem.eql(u8, key, "listen")) result.native.listen = try p.string(v) else if (std.mem.eql(u8, key, "root")) result.native.root = try p.string(v) else if (std.mem.eql(u8, key, "response")) result.native.response = try p.string(v) else if (std.mem.eql(u8, key, "index")) result.native.index = try p.string(v) else if (std.mem.eql(u8, key, "http2")) result.native.http2 = try p.boolean(v) else if (std.mem.eql(u8, key, "http3")) result.native.http3 = try p.boolean(v) else if (std.mem.eql(u8, key, "max_body_size")) result.native.max_body_size = try p.number(v) else if (std.mem.eql(u8, key, "keepalive_timeout_ms")) result.native.keepalive_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "health_path")) result.native.health_path = try p.string(v) else if (std.mem.eql(u8, key, "header_timeout_ms")) result.native.header_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "body_timeout_ms")) result.native.body_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "send_timeout_ms")) result.native.send_timeout_ms = try p.number(v) else if (try p.policy(&result.native.policies, key, v)) {} else return p.fail("unknown HTTP setting {s}", .{key});
+                if (std.mem.eql(u8, key, "listen")) result.native.listen = try p.string(v) else if (std.mem.eql(u8, key, "root")) result.native.root = try p.string(v) else if (std.mem.eql(u8, key, "response")) result.native.response = try p.string(v) else if (std.mem.eql(u8, key, "index")) result.native.index = try p.string(v) else if (std.mem.eql(u8, key, "http2")) result.native.http2 = try p.boolean(v) else if (std.mem.eql(u8, key, "http3")) result.native.http3 = try p.boolean(v) else if (std.mem.eql(u8, key, "quic_retry")) result.native.quic_retry = try p.boolean(v) else if (std.mem.eql(u8, key, "max_body_size")) result.native.max_body_size = try p.number(v) else if (std.mem.eql(u8, key, "keepalive_timeout_ms")) result.native.keepalive_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "health_path")) result.native.health_path = try p.string(v) else if (std.mem.eql(u8, key, "header_timeout_ms")) result.native.header_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "body_timeout_ms")) result.native.body_timeout_ms = try p.number(v) else if (std.mem.eql(u8, key, "send_timeout_ms")) result.native.send_timeout_ms = try p.number(v) else if (try p.policy(&result.native.policies, key, v)) {} else return p.fail("unknown HTTP setting {s}", .{key});
             } else if (std.mem.eql(u8, section, "http.tls")) {
                 result.has_http = true;
                 if (std.mem.eql(u8, key, "certificate")) result.native.certificate = try p.string(v) else if (std.mem.eql(u8, key, "key")) result.native.key = try p.string(v) else if (std.mem.eql(u8, key, "password_file")) {
@@ -418,9 +419,11 @@ fn native(gpa: std.mem.Allocator, file: []const u8, root: []const u8, n: Native,
     s.conf.send_timeout_ms = n.send_timeout_ms;
     try applyPolicies(&b, origin, s.conf, n.policies, root);
     s.http2 = n.http2;
+    s.quic_retry = n.quic_retry;
     if ((n.certificate != null) != (n.key != null)) return b.fail(origin, "TLS certificate and key must be specified together", .{});
     const secure = n.certificate != null;
-    if ((n.http2 or n.http3) and !secure) return b.fail(origin, "HTTP/2 and HTTP/3 require [http.tls]", .{});
+    if (n.http3 and !secure) return b.fail(origin, "HTTP/3 requires [http.tls]", .{});
+    if (n.quic_retry and !n.http3) return b.fail(origin, "http.quic_retry requires http3", .{});
     if (n.certificate) |cert| s.tls.certificate = try b.fullPath(root, cert);
     if (n.key) |key| s.tls.certificate_key = try b.fullPath(root, key);
     if (n.password_file) |path| s.tls.password_file = try b.fullPath(root, path);

@@ -459,7 +459,9 @@ pub const ChunkedDecoder = struct {
     line_bytes: u64 = 0,
     excess: u64 = 0,
 
-    pub const Result = struct { consumed: usize, produced: usize };
+    /// `trailers` are the bytes of trailer lines met by this call, with their
+    /// line ends; a line can continue in the next call.
+    pub const Result = struct { consumed: usize, produced: usize, trailers: []const u8 = "" };
 
     pub const Error = error{BadChunk};
 
@@ -467,8 +469,15 @@ pub const ChunkedDecoder = struct {
     pub fn feed(d: *ChunkedDecoder, buf: []u8) Error!Result {
         var i: usize = 0;
         var o: usize = 0;
+        // Trailer lines are contiguous and lie behind all data of the call.
+        var trailers: struct { from: usize = 0, to: usize = 0 } = .{};
         while (i < buf.len and d.state != .done) {
             const ch = buf[i];
+            const in_trailer = d.state == .trailer or d.state == .trailer_lf or (d.state == .trailer_start and ch != '\r' and ch != '\n');
+            if (in_trailer) {
+                if (trailers.to == 0) trailers.from = i;
+                trailers.to = i + 1;
+            }
             switch (d.state) {
                 .size => {
                     d.line_bytes += 1;
@@ -556,7 +565,7 @@ pub const ChunkedDecoder = struct {
                 .done => unreachable,
             }
         }
-        return .{ .consumed = i, .produced = o };
+        return .{ .consumed = i, .produced = o, .trailers = buf[trailers.from..trailers.to] };
     }
 
     fn afterSizeLine(d: *ChunkedDecoder) Error!void {
@@ -735,22 +744,27 @@ test "chunked decoder: split at every byte" {
         try t.expect(d.isDone());
         try t.expectEqualStrings("Wikipedia in\r\n\r\nchunks.", buf[0..r.produced]);
         try t.expectEqualStrings("NEXT", body[r.consumed..]);
+        try t.expectEqualStrings("X-Trailer: 1\r\n", r.trailers);
     }
     // byte by byte
     var d: ChunkedDecoder = .{};
     var out: [64]u8 = undefined;
     var n: usize = 0;
+    var trailers: std.ArrayList(u8) = .empty;
+    defer trailers.deinit(t.allocator);
     var i: usize = 0;
     while (!d.isDone()) : (i += 1) {
         var one = [1]u8{body[i]};
         const r = try d.feed(&one);
         try t.expectEqual(@as(usize, 1), r.consumed);
+        try trailers.appendSlice(t.allocator, r.trailers);
         if (r.produced == 1) {
             out[n] = one[0];
             n += 1;
         }
     }
     try t.expectEqualStrings("Wikipedia in\r\n\r\nchunks.", out[0..n]);
+    try t.expectEqualStrings("X-Trailer: 1\r\n", trailers.items);
 }
 
 test "chunked decoder rejects garbage" {

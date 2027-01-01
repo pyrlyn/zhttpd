@@ -99,6 +99,7 @@ const Builder = struct {
     http_tls: Tls = .{},
     http_http2: bool = false,
     http_http3: bool = true,
+    http_quic_retry: bool = false,
     http_header_timeout_ms: u32 = 60_000,
     http_merge_slashes: bool = true,
     servers: std.ArrayList(*Server) = .empty,
@@ -856,6 +857,8 @@ const Builder = struct {
             if (srv) |s| s.http2 = flag(d) else b.http_http2 = flag(d);
         } else if (eq(n, "http3")) {
             if (srv) |s| s.http3 = flag(d) else b.http_http3 = flag(d);
+        } else if (eq(n, "quic_retry")) {
+            if (srv) |s| s.quic_retry = flag(d) else b.http_quic_retry = flag(d);
         } else if (std.mem.startsWith(u8, n, "ssl_")) {
             try b.applySsl(if (srv) |s| &s.tls else &b.http_tls, d);
         }
@@ -1078,6 +1081,7 @@ const Builder = struct {
             .tls = b.http_tls,
             .http2 = b.http_http2,
             .http3 = b.http_http3,
+            .quic_retry = b.http_quic_retry,
             .client_header_timeout_ms = b.http_header_timeout_ms,
             .merge_slashes = b.http_merge_slashes,
         };
@@ -1763,6 +1767,7 @@ test "HTTP protocol inheritance and TCP/QUIC socket separation" {
         \\events {}
         \\http {
         \\  http2 on;
+        \\  quic_retry on;
         \\  server {
         \\    listen 127.0.0.1:8443 ssl default_server;
         \\    listen 127.0.0.1:8443 quic default_server;
@@ -1773,6 +1778,7 @@ test "HTTP protocol inheritance and TCP/QUIC socket separation" {
         \\    listen 127.0.0.1:8443 quic;
         \\    http2 off;
         \\    http3 off;
+        \\    quic_retry off;
         \\    server_name second;
         \\  }
         \\}
@@ -1787,6 +1793,7 @@ test "HTTP protocol inheritance and TCP/QUIC socket separation" {
     try t.expect(cfg.servers[0].http3);
     try t.expect(!cfg.servers[1].http2);
     try t.expect(!cfg.servers[1].http3);
+    try t.expect(cfg.servers[0].quic_retry and !cfg.servers[1].quic_retry);
     try t.expectEqual(@as(usize, 0), cfg.ignored_count);
 }
 

@@ -543,9 +543,11 @@ certificate = "certs/fullchain.pem"
 key = "certs/key.pem"
 ```
 
-Both TLS paths are required together. HTTP/2 and HTTP/3 require TLS and a
-`mise run build` binary. HTTP/2 without TLS (h2c), WebSocket extended CONNECT,
-server push, and passing request trailers to handlers are not implemented yet.
+Both TLS paths are required together. HTTP/2 and HTTP/3 require a
+`mise run build` binary, and HTTP/3 requires TLS. Without `[http.tls]`,
+`http2 = true` serves clients that start with HTTP/2 directly (prior knowledge).
+`quic_retry = true` validates the address of new HTTP/3 clients. See
+[[http2-http3]] for both, WebSocket over HTTP/2 and HTTP/3, and what is left out.
 The native format does not add Alt-Svc automatically: an HTTP/3 client must
 already know the address; the nginx adapter can declare
 `add_header Alt-Svc 'h3=":8443"' always`.

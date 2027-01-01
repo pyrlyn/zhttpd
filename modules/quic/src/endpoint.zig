@@ -7,6 +7,7 @@ const crypto = @import("crypto.zig");
 const packet = @import("packet.zig");
 const tls = @import("tls.zig");
 const clock = @import("clock.zig");
+const steering = @import("steering.zig");
 const conn_mod = @import("conn.zig");
 pub const Conn = conn_mod.Conn;
 pub const Config = conn_mod.Config;
@@ -55,8 +56,9 @@ pub const Endpoint = struct {
     heap: std.ArrayList(*Conn) = .empty,
     dirty_head: ?*Conn = null,
     dead: std.ArrayList(*Conn) = .empty,
-    reset_key: [32]u8 = undefined,
-    token_key: [16]u8 = undefined,
+    keys: steering.Keys,
+    /// Takes datagrams of connections that other endpoints own.
+    forward: steering.Forward = .{},
     token_aead: crypto.ossl.Aead = undefined,
     out: []u8 = &.{},
     out_pos: usize = 0,
@@ -69,10 +71,8 @@ pub const Endpoint = struct {
     pub fn init(a: std.mem.Allocator, ssl_ctx: *tls.SSL_CTX, cfg: Config, callbacks: Callbacks) !*Endpoint {
         const ep = try a.create(Endpoint);
         errdefer a.destroy(ep);
-        ep.* = .{ .alloc = a, .cfg = cfg, .callbacks = callbacks, .ssl_ctx = ssl_ctx };
-        tls.random(&ep.reset_key);
-        tls.random(&ep.token_key);
-        ep.token_aead = try crypto.ossl.Aead.init(.aes128gcm, &ep.token_key, true);
+        ep.* = .{ .alloc = a, .cfg = cfg, .callbacks = callbacks, .ssl_ctx = ssl_ctx, .keys = cfg.keys orelse steering.Keys.random() };
+        ep.token_aead = try crypto.ossl.Aead.init(.aes128gcm, &ep.keys.token, true);
         errdefer ep.token_aead.deinit();
         ep.out = try a.alloc(u8, out_cap);
         ep.now = clock.nowUs();
@@ -129,8 +129,28 @@ pub const Endpoint = struct {
 
     pub fn resetToken(ep: *const Endpoint, id: []const u8) [16]u8 {
         var mac: [32]u8 = undefined;
-        std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, id, &ep.reset_key);
+        std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, id, &ep.keys.reset);
         return mac[0..16].*;
+    }
+
+    pub fn newCid(ep: *const Endpoint, id: *[cid_len]u8) void {
+        tls.random(id);
+        if (ep.cfg.owner) |o| ep.keys.tag(id, o);
+    }
+
+    /// Hands a datagram to the endpoint that issued its connection ID. False:
+    /// it is this endpoint's to answer.
+    fn passOn(ep: *const Endpoint, data: []const u8, hdr: *const packet.Header, peer: *const Addr, local: *const Addr) bool {
+        const self = ep.cfg.owner orelse return false;
+        const o = ep.keys.ownerOf(hdr.dcid) orelse return false;
+        if (o == self) return false;
+        return switch (ep.forward.send(ep.forward.ctx, o, data, peer, local)) {
+            .passed => true,
+            .gone => false,
+            // A stateless reset would end a connection that may be alive. An
+            // Initial can be a client's own ID that looks like one of ours.
+            .unknown => !(hdr.long and hdr.ty == .initial),
+        };
     }
 
     pub fn markDirty(ep: *Endpoint, c: *Conn) void {
@@ -146,6 +166,16 @@ pub const Endpoint = struct {
     /// Processes one received datagram. Call `flush` after a batch.
     /// Returns the connection the datagram was delivered to, if any.
     pub fn recv(ep: *Endpoint, data: []u8, peer: Addr, local: Addr) ?*Conn {
+        return ep.input(data, peer, local, true);
+    }
+
+    /// Like `recv` for a datagram another endpoint passed on. It is never
+    /// passed on again, so datagrams cannot circle between endpoints.
+    pub fn recvForwarded(ep: *Endpoint, data: []u8, peer: Addr, local: Addr) ?*Conn {
+        return ep.input(data, peer, local, false);
+    }
+
+    fn input(ep: *Endpoint, data: []u8, peer: Addr, local: Addr, may_forward: bool) ?*Conn {
         var off: usize = 0;
         var target: ?*Conn = null;
         while (off < data.len) {
@@ -158,6 +188,7 @@ pub const Endpoint = struct {
             if (hdr.long and hdr.ty == .retry) break;
             const c = ep.lookup(hdr.dcid) orelse blk: {
                 if (off != 0) break;
+                if (may_forward and ep.passOn(data, &hdr, &peer, &local)) return null;
                 if (hdr.long and hdr.ty == .initial) {
                     break :blk ep.accept(&hdr, data.len, peer, local) orelse break;
                 }
@@ -281,7 +312,7 @@ pub const Endpoint = struct {
         @memcpy(buf[0..token.len], token);
         const plen = token.len - 12 - 16;
         var ad: [19]u8 = undefined;
-        var dec = crypto.ossl.Aead.init(.aes128gcm, &ep.token_key, false) catch return null;
+        var dec = crypto.ossl.Aead.init(.aes128gcm, &ep.keys.token, false) catch return null;
         defer dec.deinit();
         dec.open(buf[0..12].*, addrBytes(peer, &ad), buf[12..][0..plen], buf[12 + plen ..][0..16].*) catch return null;
         const pt = buf[12..][0..plen];
@@ -472,6 +503,11 @@ pub const Endpoint = struct {
         ep.dead.shrinkRetainingCapacity(keep);
     }
 
+    /// Refuses new connections from now on; existing ones go on.
+    pub fn stopAccepting(ep: *Endpoint) void {
+        ep.closing = true;
+    }
+
     /// Closes every connection with an application error code.
     pub fn closeAll(ep: *Endpoint, code: u64, reason: []const u8) void {
         ep.closing = true;
@@ -483,3 +519,52 @@ pub const Endpoint = struct {
         return ep.nconns;
     }
 };
+
+test "a datagram goes to the endpoint named in its connection ID" {
+    const t = std.testing;
+    const T = struct {
+        var result: steering.Forward.Result = .passed;
+        var owner: ?u8 = null;
+        fn forward(_: ?*anyopaque, o: u8, _: []const u8, _: *const Addr, _: *const Addr) steering.Forward.Result {
+            owner = o;
+            return result;
+        }
+    };
+    const keys = steering.Keys.random();
+    // No handshake starts here, so the TLS context is never touched.
+    const ep = try Endpoint.init(t.allocator, @ptrFromInt(8), .{ .keys = keys, .owner = 1 }, .{});
+    defer ep.deinit();
+    ep.forward = .{ .send = T.forward };
+    ep.stopAccepting();
+    var data: [64]u8 = @splat(0x40); // short header
+    const id = data[1..][0..cid_len];
+    const addr: Addr = .{ .port = 1 };
+    const Case = struct { owner: u8, result: steering.Forward.Result, forwarded: bool, asked: bool, reset: bool };
+    for ([_]Case{
+        .{ .owner = 2, .result = .passed, .forwarded = false, .asked = true, .reset = false },
+        .{ .owner = 2, .result = .unknown, .forwarded = false, .asked = true, .reset = false },
+        .{ .owner = 2, .result = .gone, .forwarded = false, .asked = true, .reset = true },
+        // Its own connection is gone, or the datagram was already passed on.
+        .{ .owner = 1, .result = .passed, .forwarded = false, .asked = false, .reset = true },
+        .{ .owner = 2, .result = .passed, .forwarded = true, .asked = false, .reset = true },
+    }) |x| {
+        tls.random(id);
+        keys.tag(id, x.owner);
+        T.owner = null;
+        T.result = x.result;
+        const c = if (x.forwarded) ep.recvForwarded(&data, addr, addr) else ep.recv(&data, addr, addr);
+        try t.expect(c == null);
+        try t.expectEqual(if (x.asked) x.owner else null, T.owner);
+        try t.expectEqual(@as(usize, @intFromBool(x.reset)), ep.nmsgs);
+        if (x.reset) {
+            // Any endpoint can answer for another one: the key is shared.
+            const token = ep.resetToken(id);
+            try t.expectEqualStrings(&token, ep.out[ep.out_pos - 16 .. ep.out_pos]);
+        }
+        ep.flush();
+    }
+    // An ID the endpoint issues names it.
+    var own: [cid_len]u8 = undefined;
+    ep.newCid(&own);
+    try t.expectEqual(@as(?u8, 1), keys.ownerOf(&own));
+}

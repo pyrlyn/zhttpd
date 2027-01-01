@@ -677,8 +677,8 @@ def run():
         (temp / 'truncated').write_bytes(LARGE)
         (temp / 'dir').mkdir()
         port = free_port()
-        # Migration needs one engine per address: like nginx without
-        # quic_bpf, a multi-worker reuseport group cannot steer a new path.
+        # One engine per address here; protocol_gaps_e2e.py moves a client
+        # between the workers of a reuseport group.
         migration_port = free_port()
         upstream = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
@@ -735,11 +735,14 @@ http {{
         for invalid in (
             config_text.replace('http2 on;', 'http2 on; http3 off;'),
             config_text.replace('http2 on;', 'http2 on; ssl_protocols TLSv1.2;'),
-            config_text.replace(f'listen 127.0.0.1:{port} ssl;', f'listen 127.0.0.1:{port} http2;'),
         ):
             cfg.write_text(invalid)
             result = subprocess.run(command + ['-t'], capture_output=True)
             assert result.returncode != 0, 'invalid protocol configuration accepted'
+        # Without TLS a listener serves HTTP/2 by prior knowledge
+        # (protocol_gaps_e2e.py talks to one).
+        cfg.write_text(config_text.replace(f'listen 127.0.0.1:{port} ssl;', f'listen 127.0.0.1:{port} http2;'))
+        subprocess.run(command + ['-t'], check=True)
         cfg.write_text(config_text)
         log = (temp / 'server.log').open('w+')
         proc = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)

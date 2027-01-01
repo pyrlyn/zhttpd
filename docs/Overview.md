@@ -8,7 +8,7 @@ tags:
 # Overview
 
 zhttpd is a web server written in Zig. It serves HTTP/1.0 and HTTP/1.1, and, in a build with TLS
-and the HTTP codecs, HTTP/2 over TLS and HTTP/3 over QUIC. It runs on macOS (kqueue) and Linux
+and the HTTP codecs, HTTP/2, and HTTP/3 over QUIC. It runs on macOS (kqueue) and Linux
 (epoll) as a foreground master process with worker processes. The package version in
 [`build.zig.zon`](../build.zig.zon) is 0.1.0.
 
@@ -28,7 +28,7 @@ and the HTTP codecs, HTTP/2 over TLS and HTTP/3 over QUIC. It runs on macOS (kqu
 | HTTP reverse proxy | Implemented, with weighted upstreams, connection reuse, HTTPS and Unix sockets; see [[nginx-configuration#HTTP reverse proxy]] |
 | FastCGI and WSGI gateways | Implemented; WSGI runs in a separate Python process reached over FastCGI |
 | TLS | OpenSSL 3.5+ by default; AWS-LC is an optional backend for HTTP/1.x builds |
-| HTTP/2 | Over TLS through nghttp2; h2c and Upgrade are not implemented ([[http2-http3]]) |
+| HTTP/2 | Through nghttp2, over TLS or by prior knowledge without it; no `Upgrade: h2c` ([[http2-http3]]) |
 | HTTP/3 | Through the in-tree zquic package; server role only ([[http2-http3]]) |
 | Configuration formats | Native TOML, nginx, Apache, OpenLiteSpeed, Caddy ([[configuration]], [[compatibility]]) |
 | Reload | Signal-driven and automatic on configuration file changes ([[configuration#Automatic reload]]) |

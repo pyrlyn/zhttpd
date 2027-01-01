@@ -133,6 +133,7 @@ pub fn build(b: *std.Build) void {
     const http_sdk = b.addModule("http_sdk", .{ .root_source_file = b.path("src/http_sdk.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "http", .module = http_mod }, .{ .name = "settings", .module = settings_mod } } });
     const app_example = b.addExecutable(.{ .name = "http-app", .root_module = b.createModule(.{ .root_source_file = b.path("examples/http/app.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "http_sdk", .module = http_sdk }} }) });
     b.step("http-example", "Build native HTTP application example").dependOn(&b.addInstallArtifact(app_example, .{}).step);
+    const trailers_app = b.addExecutable(.{ .name = "trailers-app", .root_module = b.createModule(.{ .root_source_file = b.path("tests/trailers_app.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "http", .module = http_mod }, .{ .name = "settings", .module = settings_mod }, .{ .name = "http_sdk", .module = http_sdk } } }) });
     const sdk_mod = b.addModule("websocket_sdk", .{ .root_source_file = b.path("src/websocket_sdk.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "http", .module = http_mod }, .{ .name = "settings", .module = settings_mod }, .{ .name = "websocket", .module = websocket_mod } } });
     const sdk_c = b.addLibrary(.{ .name = "zhttpd_websocket", .linkage = .static, .root_module = b.createModule(.{ .root_source_file = b.path("src/websocket_c.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "websocket_sdk", .module = sdk_mod }} }) });
     b.installArtifact(sdk_c);
@@ -323,6 +324,19 @@ pub fn build(b: *std.Build) void {
         for (examples) |example| ws_check.addArtifactArg(example);
         if (previous) |step| ws_check.step.dependOn(step);
         previous = &ws_check.step;
+    }
+    for ([_]bool{ false, true }) |in_suite| {
+        const gaps = b.addSystemCommand(&.{e2e_command});
+        gaps.addFileArg(b.path("tests/protocol_gaps_e2e.py"));
+        gaps.addArtifactArg(exe);
+        gaps.addArtifactArg(trailers_app);
+        gaps.setCwd(b.path("."));
+        if (!in_suite) {
+            b.step("test-protocol-gaps", "Test h2c, WebSocket streams, trailers, Retry, migration and reload draining").dependOn(&gaps.step);
+        } else if (e2e_group == null or e2e_group == .core) {
+            if (previous) |step| gaps.step.dependOn(step);
+            previous = &gaps.step;
+        }
     }
     if (previous) |step| e2e_step.dependOn(step);
 
