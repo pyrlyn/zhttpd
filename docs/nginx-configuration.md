@@ -107,6 +107,73 @@ before reloading. Separate TLS virtual hosts can select certificates through
 SNI. [[getting-started#Build with TLS|Build instructions]] explain the OpenSSL
 options.
 
+## Access control
+
+`allow`, `deny`, `limit_except`, `auth_basic` and `satisfy` are checked before
+`try_files` and the content handler, as in nginx.
+
+```nginx
+location /admin/ {
+    auth_basic           "Administrators";
+    auth_basic_user_file /etc/zhttpd/users;
+}
+```
+
+- `auth_basic_user_file` holds `name:hash` lines. The file is read for every request,
+  so a change works at once and needs no reload. It must be readable by the workers'
+  account and is limited to 8 MiB.
+- Accepted hashes are bcrypt, `$apr1$` and `$1$` (MD5), `$5$` and `$6$` (SHA-crypt),
+  `{SHA}`, `{SSHA}` and `{PLAIN}`. zhttpd computes them itself, so every platform
+  accepts the same ones. Any other hash, including traditional DES crypt, gives 500.
+- A missing file gives 403, and so does `auth_basic` without `auth_basic_user_file`.
+  An unreadable file gives 500.
+- A request that repeats the `Authorization` header is not authenticated.
+- A slow hash blocks its worker while it is computed, as in nginx. Choose the bcrypt
+  cost or the SHA-crypt rounds with that in mind.
+- `$remote_user` is the name the client sent, also when the password was wrong.
+
+## Request rate
+
+```nginx
+limit_req_zone $binary_remote_addr zone=login:10m rate=30r/m;
+
+location /login { limit_req zone=login burst=5 nodelay; }
+```
+
+A zone is counted in memory that all workers share. The differences from nginx are:
+
+- Requests within `burst` are served at once, as with `nodelay`; none is delayed.
+- A zone holds one key per 16 bytes and does not grow. Two keys that fall on the same
+  place share it: while one of them is in use, the other is refused. Give a zone room
+  for several times as many keys as you expect.
+- The counts start empty after a reload.
+- A request whose key is empty is not limited, as in nginx. A key with a variable that
+  no `map` defines gives a warning.
+
+`limit_req_status` and `limit_req_dry_run` work as in nginx.
+
+## Compression
+
+`gzip on` compresses `text/html` responses of at least 20 bytes. `gzip_types` adds types
+and `gzip_min_length` changes the limit. It uses the
+[[http-application#Native TOML settings|native compression]]: static files and generated
+responses up to 8 MiB, no proxied responses, and no requests with `Authorization` or
+`Cookie`. The other `gzip_*` directives are ignored.
+
+## Worker account
+
+`user NAME [GROUP];` applies when the master runs as root. The master keeps its rights
+to bind ports, read private keys and reopen logs. Each worker opens its log files and
+then changes to the account with its supplementary groups, before it serves anything. A
+worker that cannot change exits. An unknown account is a configuration error. Without
+root the directive is ignored with a warning.
+
+- Without `user`, the workers of a root master keep running as root. nginx would use
+  `nobody`.
+- The document root, password files and FastCGI or load-balancer paths must be accessible
+  to the account.
+- The master creates rotated log files on USR1 and gives them to the account.
+
 ## Compatibility
 
 HTTP/1.0 and HTTP/1.1 are always available. HTTP/2 and HTTP/3 require a
@@ -114,20 +181,21 @@ TLS/protocol-enabled build; see [[http2-http3|protocol configuration]].
 For native TOML and the other adapters, see [[configuration]].
 
 Use `zig-out/bin/zhttpd --directives` for the full table. Configuration support
-has three outcomes:
+has four outcomes:
 
 | Category | Behavior |
 | --- | --- |
 | Supported | Applied, with any limitations noted in the table |
+| Refused | An error, because the server would be open without it; `off` is accepted |
 | Known but ignored | Warning by default; an error with `--strict`; no implementation of the requested feature |
 | Unknown | Warning by default; an error with `--strict` |
 
 Specific limitations matter when reusing an nginx config:
 
-- `auth_basic`, `auth_request`, and client-certificate verification directives
-  are ignored; they do not protect routes.
-- `user` does not drop privileges. Run the process under the intended OS account.
-- Rate limiting and gzip directives are ignored.
+- `auth_request` and `ssl_verify_client` are refused: zhttpd has no subrequests and
+  does not check client certificates. See [[#Access control]].
+- `geo`, `limit_conn`, `set_real_ip_from` and `valid_referers` are ignored. An access
+  rule or rate limit that depends on them does not work as in nginx.
 - FastCGI TCP responders are supported. Unix FastCGI and `fastcgi_split_path_info`
   are unsupported and produce 502. uWSGI, SCGI, and gRPC handlers are not
   implemented. See [[compatibility|adapter coverage]].

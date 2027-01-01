@@ -3,6 +3,8 @@
 //!
 //! * `supported`: implemented (see `note` for limits).
 //! * `ignored`:   valid nginx, accepted with a warning, no effect (mostly tuning knobs).
+//! * `refused`:   valid nginx that protects something zhttpd would leave open: an error
+//!                unless its value is `off`.
 //! Anything not in this table is "unknown": a warning by default, an error with `--strict`.
 //! `zhttpd --directives` prints this table as Markdown.
 const std = @import("std");
@@ -28,7 +30,7 @@ pub const Ctx = packed struct(u16) {
 
 pub const Args = enum { none, one, two, three, one_two, one_three, two_three, one_four, more1, more2, flag, any };
 
-pub const Status = enum { supported, ignored };
+pub const Status = enum { supported, ignored, refused };
 
 pub const Spec = struct {
     name: []const u8,
@@ -62,7 +64,7 @@ pub const table = [_]Spec{
     .{ .name = "pid", .ctx = M, .args = .one, .status = .supported, .note = "pid file written by the master" },
     .{ .name = "daemon", .ctx = M, .args = .flag, .status = .ignored, .note = "always runs in the foreground (use systemd/launchd)" },
     .{ .name = "master_process", .ctx = M, .args = .flag, .status = .ignored },
-    .{ .name = "user", .ctx = M, .args = .one_two, .status = .ignored, .note = "no privilege drop yet" },
+    .{ .name = "user", .ctx = M, .args = .one_two, .status = .supported, .note = "account of the workers when the master runs as root; the group defaults to the user's name" },
     .{ .name = "worker_rlimit_nofile", .ctx = M, .args = .one, .status = .supported, .note = "setrlimit(RLIMIT_NOFILE)" },
     .{ .name = "worker_rlimit_core", .ctx = M, .args = .one, .status = .ignored },
     .{ .name = "worker_priority", .ctx = M, .args = .one, .status = .ignored },
@@ -158,8 +160,8 @@ pub const table = [_]Spec{
     .{ .name = "postpone_output", .ctx = HSL, .args = .one, .status = .ignored },
     .{ .name = "resolver", .ctx = HSL, .args = .more1, .status = .ignored, .note = "upstream names resolved once at startup" },
     .{ .name = "resolver_timeout", .ctx = HSL, .args = .one, .status = .ignored },
-    .{ .name = "satisfy", .ctx = HSL, .args = .one, .status = .ignored },
-    .{ .name = "limit_except", .ctx = L, .args = .more1, .block = true, .status = .supported, .note = "only `deny all`/`allow`/`deny` inside" },
+    .{ .name = "satisfy", .ctx = HSL, .args = .one, .status = .supported, .note = "`all`/`any` over `allow`/`deny` and `auth_basic`" },
+    .{ .name = "limit_except", .ctx = L, .args = .more1, .block = true, .status = .supported, .note = "`allow`, `deny` and `auth_basic` inside" },
     .{ .name = "limit_rate", .ctx = .{ .http = true, .srv = true, .loc = true, .lif = true }, .args = .one, .status = .ignored },
     .{ .name = "limit_rate_after", .ctx = .{ .http = true, .srv = true, .loc = true, .lif = true }, .args = .one, .status = .ignored },
     .{ .name = "http2", .ctx = HS, .args = .flag, .status = .supported, .note = "TLS ALPN h2; requires -Dhttp=true" },
@@ -191,9 +193,9 @@ pub const table = [_]Spec{
     // ---- access / auth ----
     .{ .name = "allow", .ctx = .{ .http = true, .srv = true, .loc = true, .lmt = true }, .args = .one, .status = .supported, .note = "IPv4/IPv6 address or CIDR, `all`" },
     .{ .name = "deny", .ctx = .{ .http = true, .srv = true, .loc = true, .lmt = true }, .args = .one, .status = .supported },
-    .{ .name = "auth_basic", .ctx = .{ .http = true, .srv = true, .loc = true, .lmt = true }, .args = .one, .status = .ignored, .note = "NOT enforced: protected locations would be open; zhttpd warns loudly" },
-    .{ .name = "auth_basic_user_file", .ctx = .{ .http = true, .srv = true, .loc = true, .lmt = true }, .args = .one, .status = .ignored },
-    .{ .name = "auth_request", .ctx = HSL, .args = .one, .status = .ignored, .note = "NOT enforced" },
+    .{ .name = "auth_basic", .ctx = .{ .http = true, .srv = true, .loc = true, .lmt = true }, .args = .one, .status = .supported, .note = "`off` or a realm; also inside `limit_except`" },
+    .{ .name = "auth_basic_user_file", .ctx = .{ .http = true, .srv = true, .loc = true, .lmt = true }, .args = .one, .status = .supported, .note = "read for every request; bcrypt, `$apr1$`, `$1$`, `$5$`, `$6$`, `{SHA}`, `{SSHA}`, `{PLAIN}`; other hashes are refused" },
+    .{ .name = "auth_request", .ctx = HSL, .args = .one, .status = .refused, .note = "no subrequests, so the check cannot run" },
     .{ .name = "auth_request_set", .ctx = HSL, .args = .two, .status = .ignored },
     // ---- headers / expires ----
     .{ .name = "add_header", .ctx = .{ .http = true, .srv = true, .loc = true, .lif = true }, .args = .two_three, .status = .supported, .note = "nginx inheritance rule (only if none at current level), `always`" },
@@ -266,12 +268,12 @@ pub const table = [_]Spec{
     .{ .name = "grpc_set_header", .ctx = HSL, .args = .two, .status = .ignored },
     .{ .name = "memcached_pass", .ctx = .{ .loc = true, .lif = true }, .args = .one, .status = .ignored },
     // ---- gzip ----
-    .{ .name = "gzip", .ctx = .{ .http = true, .srv = true, .loc = true, .lif = true }, .args = .flag, .status = .ignored, .note = "responses are sent uncompressed" },
-    .{ .name = "gzip_vary", .ctx = HSL, .args = .flag, .status = .ignored },
-    .{ .name = "gzip_types", .ctx = HSL, .args = .more1, .status = .ignored },
+    .{ .name = "gzip", .ctx = .{ .http = true, .srv = true, .loc = true, .lif = true }, .args = .flag, .status = .supported, .note = "files and generated responses up to 8 MiB without `Authorization` or `Cookie`; proxied responses pass unchanged" },
+    .{ .name = "gzip_vary", .ctx = HSL, .args = .flag, .status = .ignored, .note = "`Vary: Accept-Encoding` is always sent" },
+    .{ .name = "gzip_types", .ctx = HSL, .args = .more1, .status = .supported, .note = "`text/html` is always included; `*` is any type" },
     .{ .name = "gzip_proxied", .ctx = HSL, .args = .more1, .status = .ignored },
     .{ .name = "gzip_comp_level", .ctx = HSL, .args = .one, .status = .ignored },
-    .{ .name = "gzip_min_length", .ctx = HSL, .args = .one, .status = .ignored },
+    .{ .name = "gzip_min_length", .ctx = HSL, .args = .one, .status = .supported },
     .{ .name = "gzip_buffers", .ctx = HSL, .args = .two, .status = .ignored },
     .{ .name = "gzip_http_version", .ctx = HSL, .args = .one, .status = .ignored },
     .{ .name = "gzip_disable", .ctx = HSL, .args = .more1, .status = .ignored },
@@ -296,8 +298,8 @@ pub const table = [_]Spec{
     .{ .name = "ssl_stapling", .ctx = HS, .args = .flag, .status = .ignored },
     .{ .name = "ssl_stapling_verify", .ctx = HS, .args = .flag, .status = .ignored },
     .{ .name = "ssl_trusted_certificate", .ctx = HS, .args = .one, .status = .ignored },
-    .{ .name = "ssl_client_certificate", .ctx = HS, .args = .one, .status = .ignored },
-    .{ .name = "ssl_verify_client", .ctx = HS, .args = .one, .status = .ignored },
+    .{ .name = "ssl_client_certificate", .ctx = HS, .args = .one, .status = .ignored, .note = "has no effect without `ssl_verify_client`" },
+    .{ .name = "ssl_verify_client", .ctx = HS, .args = .one, .status = .refused, .note = "client certificates are not checked" },
     .{ .name = "ssl_reject_handshake", .ctx = HS, .args = .flag, .status = .supported },
     .{ .name = "ssl", .ctx = HS, .args = .flag, .status = .ignored, .note = "obsolete; use `listen ... ssl`" },
     // ---- real ip ----
@@ -305,9 +307,11 @@ pub const table = [_]Spec{
     .{ .name = "real_ip_header", .ctx = HSL, .args = .one, .status = .ignored },
     .{ .name = "real_ip_recursive", .ctx = HSL, .args = .flag, .status = .ignored },
     // ---- limits ----
-    .{ .name = "limit_req_zone", .ctx = H, .args = .three, .status = .ignored, .note = "rate limiting not enforced" },
-    .{ .name = "limit_req", .ctx = HSL, .args = .one_three, .status = .ignored },
-    .{ .name = "limit_req_status", .ctx = HSL, .args = .one, .status = .ignored },
+    .{ .name = "limit_req_zone", .ctx = H, .args = .three, .status = .supported, .note = "shared by all workers; starts empty after a reload" },
+    .{ .name = "limit_req", .ctx = HSL, .args = .one_three, .status = .supported, .note = "requests within `burst` are served at once, as with `nodelay`" },
+    .{ .name = "limit_req_status", .ctx = HSL, .args = .one, .status = .supported },
+    .{ .name = "limit_req_dry_run", .ctx = HSL, .args = .flag, .status = .supported },
+    .{ .name = "limit_req_log_level", .ctx = HSL, .args = .one, .status = .ignored, .note = "always `error`" },
     .{ .name = "limit_conn_zone", .ctx = H, .args = .two, .status = .ignored },
     .{ .name = "limit_conn", .ctx = HSL, .args = .two, .status = .ignored },
     .{ .name = "limit_conn_status", .ctx = HSL, .args = .one, .status = .ignored },
@@ -360,6 +364,10 @@ pub fn argsOk(a: Args, n: usize) bool {
 pub fn writeMarkdown(w: *std.Io.Writer) !void {
     try w.writeAll("| directive | status | notes |\n|---|---|---|\n");
     for (table) |s| {
-        try w.print("| `{s}` | {s} | {s} |\n", .{ s.name, if (s.status == .supported) "supported" else "accepted, ignored (warning)", s.note });
+        try w.print("| `{s}` | {s} | {s} |\n", .{ s.name, switch (s.status) {
+            .supported => "supported",
+            .ignored => "accepted, ignored (warning)",
+            .refused => "refused (error) unless `off`",
+        }, s.note });
     }
 }

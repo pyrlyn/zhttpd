@@ -16,6 +16,11 @@ pub const Addr = struct {
         return a.family == b.family and std.mem.eql(u8, &a.ip, &b.ip);
     }
 
+    /// The address in network order: 4 or 16 bytes.
+    pub fn bytes(a: *const Addr) []const u8 {
+        return a.ip[0..if (a.family == .v4) 4 else 16];
+    }
+
     /// Text form without port: `127.0.0.1` / `::1`.
     pub fn formatIp(a: Addr, buf: []u8) []const u8 {
         if (a.family == .v4) return std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ a.ip[0], a.ip[1], a.ip[2], a.ip[3] }) catch "?";

@@ -14,6 +14,7 @@ const parser = @import("parser.zig");
 const Directive = parser.Directive;
 const Diag = @import("http").diag.Diag;
 const dirs = @import("directives.zig");
+const Limiter = @import("http").limiter.Limiter;
 const expr = @import("expr.zig");
 const Expr = expr.Expr;
 const addr_mod = @import("http").addr;
@@ -52,6 +53,8 @@ pub const Stmt = runtime.Stmt;
 pub const IfModifiedSince = runtime.IfModifiedSince;
 pub const ServerTokens = runtime.ServerTokens;
 pub const LimitExcept = runtime.LimitExcept;
+pub const LimitReq = runtime.LimitReq;
+pub const LimitZone = runtime.LimitZone;
 pub const LocConf = runtime.LocConf;
 pub const OpenFileCache = runtime.OpenFileCache;
 pub const LocKind = runtime.LocKind;
@@ -76,6 +79,7 @@ const SetFlags = packed struct {
     proxy_set_header: bool = false,
     fastcgi_param: bool = false,
     proxy_hide: bool = false,
+    limit_req: bool = false,
 };
 
 // ------------------------------------------------------------------ builder
@@ -99,6 +103,7 @@ const Builder = struct {
     upstreams: std.ArrayList(*Upstream) = .empty,
     maps: std.ArrayList(Map) = .empty,
     log_formats: std.ArrayList(*LogFormat) = .empty,
+    limit_zones: std.ArrayList(*LimitZone) = .empty,
     pending_listens: std.ArrayList(PendingListen) = .empty,
     pending_proxies: std.ArrayList(PendingProxy) = .empty,
     if_confs: std.ArrayList(IfConf) = .empty,
@@ -160,8 +165,10 @@ const Builder = struct {
             const gop = b.warned.getOrPut(b.a, d.name) catch return null;
             if (!gop.found_existing and !b.opts.quiet_ignored)
                 b.warn(d, "\"{s}\" directive is not implemented by zhttpd, ignored{s}{s}", .{ d.name, if (spec.note.len > 0) ": " else "", spec.note });
-            if (std.mem.startsWith(u8, d.name, "auth_") and !eq(d.args[0], "off"))
-                b.warn(d, "SECURITY: \"{s}\" is not enforced, the location is served without authentication", .{d.name});
+            return null;
+        }
+        if (spec.status == .refused) {
+            if (!eq(d.args[0], "off")) b.emerg(d, "\"{s}\" is not implemented by zhttpd ({s}); without it the server would be open, so remove the directive or protect the server another way", .{ d.name, spec.note });
             return null;
         }
         return spec;
@@ -209,6 +216,8 @@ const Builder = struct {
                 b.cfg.pid_path = if (eq(d.args[0], "off")) null else try b.fullPath(d.args[0]);
             } else if (eq(n, "error_log")) {
                 b.cfg.error_log = try b.parseErrorLog(d);
+            } else if (eq(n, "user")) {
+                if (!try setUser(b.cfg, d, b.diag)) b.failed = true;
             } else if (eq(n, "events")) {
                 try b.buildEvents(d.block.?);
             } else if (eq(n, "http")) {
@@ -298,6 +307,9 @@ const Builder = struct {
         const combined = try b.a.create(LogFormat);
         combined.* = .{ .name = "combined", .expr = try expr.compile(b.a, "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"") };
         try b.log_formats.append(b.a, combined);
+        // text/html above this length, as in nginx, rather than the native defaults
+        lc.gzip_types = &.{html_type};
+        lc.gzip_min_length = 20;
         // log_format, upstream and map are global and may be referenced before their position
         for (block) |*d| {
             if (!eq(d.name, "log_format")) continue;
@@ -327,8 +339,12 @@ const Builder = struct {
             } else if (eq(d.name, "map")) {
                 _ = b.check(d, ctx) orelse continue;
                 try b.buildMap(d);
+            } else if (eq(d.name, "limit_req_zone")) {
+                _ = b.check(d, ctx) orelse continue;
+                try b.buildLimitZone(d);
             }
         }
+        for (block) |*d| if (eq(d.name, "limit_req_zone") and d.args.len > 0) b.warnUnmappedKey(d);
         try b.applySimple(lc, block, ctx, null);
         for (block) |*d| {
             if (!eq(d.name, "server")) continue;
@@ -339,6 +355,7 @@ const Builder = struct {
         b.cfg.upstreams = try b.upstreams.toOwnedSlice(b.a);
         b.cfg.maps = try b.maps.toOwnedSlice(b.a);
         b.cfg.log_formats = try b.log_formats.toOwnedSlice(b.a);
+        b.cfg.limit_zones = try b.limit_zones.toOwnedSlice(b.a);
         try b.resolveProxies();
         try b.groupListens();
     }
@@ -423,12 +440,76 @@ const Builder = struct {
         try b.maps.append(b.a, m);
     }
 
+    fn buildLimitZone(b: *Builder, d: *const Directive) !void {
+        const zone_prefix = "zone=";
+        const rate_prefix = "rate=";
+        const spec = d.args[1];
+        const rate = d.args[2];
+        const colon = std.mem.indexOfScalar(u8, spec, ':');
+        if (!std.mem.startsWith(u8, spec, zone_prefix) or colon == null or colon.? == zone_prefix.len) return b.emerg(d, "invalid zone \"{s}\", expected zone=name:size", .{spec});
+        const size = parseSize(spec[colon.? + 1 ..]) orelse return b.emerg(d, "invalid zone size \"{s}\"", .{spec});
+        const slots = std.math.cast(usize, size / @sizeOf(Limiter.Slot)) orelse 0;
+        if (slots == 0) return b.emerg(d, "invalid zone size \"{s}\"", .{spec});
+        const window: ?u64 = if (std.mem.endsWith(u8, rate, "r/s")) std.time.us_per_s else if (std.mem.endsWith(u8, rate, "r/m")) std.time.us_per_min else null;
+        if (!std.mem.startsWith(u8, rate, rate_prefix) or window == null) return b.emerg(d, "invalid rate \"{s}\"", .{rate});
+        const count = std.fmt.parseInt(u32, rate[rate_prefix.len .. rate.len - "r/s".len], 10) catch 0;
+        if (count == 0 or count > std.time.us_per_s) return b.emerg(d, "invalid rate \"{s}\"", .{rate});
+        const name = spec[zone_prefix.len..colon.?];
+        for (b.limit_zones.items) |other| if (eq(other.name, name)) return b.emerg(d, "limit_req_zone \"{s}\" is duplicate", .{name});
+        const zone = try b.a.create(LimitZone);
+        zone.* = .{ .name = name, .key = b.compileExpr(d, d.args[0]), .slots = slots, .interval_us = window.? / count };
+        try b.limit_zones.append(b.a, zone);
+    }
+
+    /// An empty key is not limited, so a name nothing defines would switch the limit off.
+    fn warnUnmappedKey(b: *Builder, d: *const Directive) void {
+        for (b.compileExpr(d, d.args[0]).parts) |part| if (part == .v and part.v == .named) {
+            const name = part.v.named;
+            for (b.maps.items) |m| {
+                if (eq(m.target, name)) break;
+            } else b.warn(d, "no \"map\" defines \"${s}\"; requests for which it is empty are not limited", .{name});
+        };
+    }
+
+    fn limitReq(b: *Builder, d: *const Directive) ?LimitReq {
+        var limit: LimitReq = .{ .zone = undefined, .burst = 0 };
+        var found = false;
+        for (d.args) |arg| {
+            if (std.mem.startsWith(u8, arg, "zone=")) {
+                for (b.limit_zones.items) |zone| if (eq(zone.name, arg["zone=".len..])) {
+                    limit.zone = zone;
+                    found = true;
+                };
+                if (!found) b.emerg(d, "unknown limit_req zone \"{s}\"", .{arg["zone=".len..]});
+            } else if (std.mem.startsWith(u8, arg, "burst=")) {
+                limit.burst = std.fmt.parseInt(u32, arg["burst=".len..], 10) catch return b.badLimit(d, arg);
+            } else if (std.mem.startsWith(u8, arg, "delay=")) {
+                _ = std.fmt.parseInt(u32, arg["delay=".len..], 10) catch return b.badLimit(d, arg);
+            } else if (!eq(arg, "nodelay")) return b.badLimit(d, arg);
+        }
+        if (!found) b.emerg(d, "\"limit_req\" directive must have the \"zone\" parameter", .{});
+        return if (found) limit else null;
+    }
+
+    fn badLimit(b: *Builder, d: *const Directive, arg: []const u8) ?LimitReq {
+        b.emerg(d, "invalid parameter \"{s}\"", .{arg});
+        return null;
+    }
+
+    /// `auth_basic` or `auth_basic_user_file`.
+    fn applyAuth(b: *Builder, auth: *runtime.BasicAuth, d: *const Directive) !void {
+        const value = d.args[0];
+        if (eq(d.name, "auth_basic")) {
+            auth.realm = if (eq(value, "off")) null else b.compileExpr(d, value);
+        } else auth.user_file = b.compileExpr(d, if (value.len > 0 and value[0] != '$') try b.fullConfPath(value) else value);
+    }
+
     // ---- simple (non-block) directives shared by http/server/location/if
 
     fn applySimple(b: *Builder, lc: *LocConf, block: []Directive, ctx: dirs.Ctx, srv: ?*Server) Error!void {
         for (block) |*d| {
             const n = d.name;
-            if (eq(n, "log_format") or eq(n, "upstream") or eq(n, "map")) continue;
+            if (eq(n, "log_format") or eq(n, "upstream") or eq(n, "map") or eq(n, "limit_req_zone")) continue;
             if (ctx.srv and (eq(n, "listen") or eq(n, "server_name"))) continue;
             if ((ctx.srv or ctx.loc) and eq(n, "location")) continue;
             if (ctx.http and eq(n, "server")) continue;
@@ -671,11 +752,40 @@ const Builder = struct {
             lc.error_log = try b.parseErrorLog(d);
         } else if (eq(n, "limit_except")) {
             var rules: std.ArrayList(AccessRule) = .empty;
+            var except: LimitExcept = .{ .methods = d.args, .access = &.{} };
             for (d.block.?) |*x| {
                 _ = b.check(x, .{ .lmt = true }) orelse continue;
-                if (eq(x.name, "allow") or eq(x.name, "deny")) try rules.append(b.a, b.accessRule(x));
+                if (eq(x.name, "allow") or eq(x.name, "deny")) {
+                    try rules.append(b.a, b.accessRule(x));
+                } else if (std.mem.startsWith(u8, x.name, "auth_basic")) {
+                    try b.applyAuth(&except.auth, x);
+                    except.auth_set = except.auth_set or eq(x.name, "auth_basic");
+                }
             }
-            lc.limit_except = .{ .methods = d.args, .access = try rules.toOwnedSlice(b.a) };
+            except.access = try rules.toOwnedSlice(b.a);
+            lc.limit_except = except;
+        } else if (std.mem.startsWith(u8, n, "auth_basic")) {
+            try b.applyAuth(&lc.basic_auth, d);
+        } else if (eq(n, "satisfy")) {
+            lc.satisfy = std.meta.stringToEnum(runtime.Satisfy, a0) orelse return b.emerg(d, "invalid value \"{s}\" in \"satisfy\" directive", .{a0});
+        } else if (eq(n, "limit_req")) {
+            if (!flags.limit_req) {
+                lc.limit_reqs = &.{};
+                flags.limit_req = true;
+            }
+            lc.limit_reqs = try append(b.a, LimitReq, lc.limit_reqs, b.limitReq(d) orelse return);
+        } else if (eq(n, "limit_req_status")) {
+            const status = std.fmt.parseInt(u16, a0, 10) catch 0;
+            if (status < 400 or status > 599) return b.emerg(d, "value \"{s}\" must be between 400 and 599", .{a0});
+            lc.limit_req_status = status;
+        } else if (eq(n, "limit_req_dry_run")) {
+            lc.limit_req_dry_run = flag(d);
+        } else if (eq(n, "gzip")) {
+            lc.gzip = flag(d);
+        } else if (eq(n, "gzip_types")) {
+            lc.gzip_types = try append(b.a, []const u8, d.args, html_type);
+        } else if (eq(n, "gzip_min_length")) {
+            lc.gzip_min_length = parseSize(a0) orelse return b.emerg(d, "\"gzip_min_length\" directive invalid value", .{});
         } else if (eq(n, "http2")) {
             if (srv) |s| s.http2 = flag(d) else b.http_http2 = flag(d);
         } else if (eq(n, "http3")) {
@@ -1156,6 +1266,30 @@ fn append(a: std.mem.Allocator, comptime T: type, old: []const T, item: T) ![]T 
     return n;
 }
 
+/// nginx compresses this type whatever `gzip_types` lists.
+const html_type = "text/html";
+
+/// Resolves `user name [group];` for a master with superuser rights. False after an error.
+pub fn setUser(cfg: *Config, d: *const Directive, diag: *Diag) error{OutOfMemory}!bool {
+    if (std.c.geteuid() != 0) {
+        diag.add(.warn, d.file, d.line, "the \"user\" directive makes sense only if the master process runs with super-user privileges, ignored", .{});
+        return true;
+    }
+    const group = if (d.args.len > 1) d.args[1] else null;
+    cfg.user = os.Identity.find(cfg.arena.allocator(), d.args[0], group) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnknownUser => {
+            diag.add(.emerg, d.file, d.line, "unknown user \"{s}\"", .{d.args[0]});
+            return false;
+        },
+        error.UnknownGroup => {
+            diag.add(.emerg, d.file, d.line, "unknown group \"{s}\"", .{group orelse d.args[0]});
+            return false;
+        },
+    };
+    return true;
+}
+
 /// nginx size: "1024", "10k", "1m", "1g" (case-insensitive).
 pub fn parseSize(s: []const u8) ?u64 {
     if (s.len == 0) return null;
@@ -1281,7 +1415,7 @@ test "build a typical config" {
         \\http {
         \\  default_type application/octet-stream;
         \\  keepalive_timeout 65;
-        \\  gzip on;
+        \\  gzip_comp_level 6;
         \\  map $http_upgrade $connection_upgrade { default upgrade; '' close; }
         \\  upstream app { server 127.0.0.1:9000; keepalive 16; }
         \\  server {
@@ -1320,7 +1454,7 @@ test "build a typical config" {
     try t.expectEqual(@as(usize, 1), cfg.servers[1].locations[2].conf.add_headers.len);
     try t.expectEqual(@as(usize, 1), cfg.servers[1].locations[0].conf.add_headers.len);
     try t.expect(diag.has("unknown directive \"frobnicate\" ignored in test.conf:26"));
-    try t.expect(diag.has("\"gzip\" directive is not implemented by zhttpd, ignored"));
+    try t.expect(diag.has("\"gzip_comp_level\" directive is not implemented by zhttpd, ignored"));
     try t.expect(cfg.findMap("connection_upgrade") != null);
 }
 
@@ -1349,6 +1483,178 @@ test "config errors are nginx-like" {
     defer diag.deinit();
     try t.expectError(error.ConfigFailed, loadString(t.allocator, "foo bar;", .{ .prefix = "/p", .conf_prefix = "/p", .strict = true }, &diag));
     try t.expect(diag.has("unknown directive \"foo\" in test.conf:1"));
+}
+
+test "directives that would leave a server open are refused" {
+    const t = std.testing;
+    const cases = [_]struct { src: []const u8, msg: ?[]const u8 }{
+        .{ .src = "http { server { location / { auth_request /check; } } }", .msg = "\"auth_request\" is not implemented" },
+        .{ .src = "http { auth_request off; }", .msg = null },
+        .{ .src = "http { server { ssl_verify_client on; } }", .msg = "\"ssl_verify_client\" is not implemented" },
+        .{ .src = "http { ssl_verify_client optional; }", .msg = "\"ssl_verify_client\" is not implemented" },
+        .{ .src = "http { ssl_verify_client off; }", .msg = null },
+    };
+    for (cases) |cs| {
+        var diag: Diag = .{ .gpa = t.allocator };
+        defer diag.deinit();
+        const loaded = loadString(t.allocator, cs.src, .{ .prefix = "/p", .conf_prefix = "/p" }, &diag);
+        if (cs.msg) |msg| {
+            try t.expectError(error.ConfigFailed, loaded);
+            try t.expect(diag.has(msg));
+        } else destroy(t.allocator, try loaded);
+    }
+}
+
+test "auth_basic inheritance, limit_except and satisfy" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try loadString(t.allocator,
+        \\http {
+        \\  auth_basic "site"; auth_basic_user_file users;
+        \\  server {
+        \\    location /same { }
+        \\    location /own { auth_basic own; satisfy any; }
+        \\    location /open { auth_basic off; limit_except GET { auth_basic write; } }
+        \\    location /file { limit_except GET { auth_basic_user_file $user_file; } }
+        \\  }
+        \\}
+    , .{ .prefix = "/p", .conf_prefix = "/p/conf" }, &diag);
+    defer destroy(t.allocator, cfg);
+    const locs = cfg.servers[0].locations;
+    for (locs) |loc| {
+        const lc = loc.conf;
+        try t.expectEqualStrings("/p/conf/users", lc.basic_auth.user_file.?.raw);
+        if (eq(loc.name, "/same")) {
+            try t.expectEqualStrings("site", lc.basic_auth.realm.?.raw);
+            try t.expectEqual(runtime.Satisfy.all, lc.satisfy);
+        } else if (eq(loc.name, "/own")) {
+            try t.expectEqualStrings("own", lc.basic_auth.realm.?.raw);
+            try t.expectEqual(runtime.Satisfy.any, lc.satisfy);
+        } else if (eq(loc.name, "/open")) {
+            try t.expect(lc.basic_auth.realm == null);
+            try t.expect(lc.limit_except.?.auth_set);
+            try t.expectEqualStrings("write", lc.limit_except.?.auth.realm.?.raw);
+        } else {
+            try t.expect(!lc.limit_except.?.auth_set);
+            try t.expectEqualStrings("$user_file", lc.limit_except.?.auth.user_file.?.raw);
+        }
+    }
+    try t.expectEqual(@as(usize, 4), locs.len);
+}
+
+test "limit_req zones, inheritance and errors" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    // A zone may be defined after its use.
+    const cfg = try loadString(t.allocator,
+        \\http {
+        \\  limit_req zone=slow;
+        \\  server {
+        \\    location /same { }
+        \\    location /own { limit_req zone=slow burst=5 nodelay; limit_req zone=fast delay=2; limit_req_status 429; limit_req_dry_run on; }
+        \\  }
+        \\  map $host $key { default x; }
+        \\  limit_req_zone $key zone=slow:1m rate=30r/m;
+        \\  limit_req_zone $binary_remote_addr$missing zone=fast:64k rate=10r/s;
+        \\}
+    , .{ .prefix = "/p", .conf_prefix = "/p" }, &diag);
+    defer destroy(t.allocator, cfg);
+    try t.expect(diag.has("no \"map\" defines \"$missing\""));
+    try t.expect(!diag.has("\"$key\""));
+    try t.expectEqual(@as(usize, 2), cfg.limit_zones.len);
+    const slow = cfg.limit_zones[0];
+    try t.expectEqual(@as(u64, 2 * std.time.us_per_s), slow.interval_us);
+    try t.expectEqual(@as(usize, 1024 * 1024 / @sizeOf(Limiter.Slot)), slow.slots);
+    const locs = cfg.servers[0].locations;
+    const own, const same = if (eq(locs[0].name, "/own")) .{ locs[0].conf, locs[1].conf } else .{ locs[1].conf, locs[0].conf };
+    try t.expectEqual(@as(usize, 1), same.limit_reqs.len);
+    try t.expectEqual(slow, same.limit_reqs[0].zone);
+    try t.expectEqual(@as(u16, 503), same.limit_req_status);
+    try t.expectEqual(@as(usize, 2), own.limit_reqs.len);
+    try t.expectEqual(@as(u32, 5), own.limit_reqs[0].burst);
+    try t.expectEqual(@as(u32, 0), own.limit_reqs[1].burst);
+    try t.expectEqual(@as(u16, 429), own.limit_req_status);
+    try t.expect(own.limit_req_dry_run);
+
+    const cases = [_]struct { src: []const u8, msg: []const u8 }{
+        .{ .src = "limit_req_zone $uri zone=a rate=1r/s;", .msg = "invalid zone \"zone=a\"" },
+        .{ .src = "limit_req_zone $uri zone=a:1 rate=1r/s;", .msg = "invalid zone size" },
+        .{ .src = "limit_req_zone $uri zone=a:1m rate=0r/s;", .msg = "invalid rate" },
+        .{ .src = "limit_req_zone $uri zone=a:1m rate=5;", .msg = "invalid rate" },
+        .{ .src = "limit_req_zone $uri zone=a:1m rate=1r/s; limit_req_zone $uri zone=a:1m rate=1r/s;", .msg = "\"a\" is duplicate" },
+        .{ .src = "limit_req zone=a;", .msg = "unknown limit_req zone \"a\"" },
+        .{ .src = "limit_req_zone $uri zone=a:1m rate=1r/s; limit_req burst=1;", .msg = "must have the \"zone\" parameter" },
+        .{ .src = "limit_req_zone $uri zone=a:1m rate=1r/s; limit_req zone=a burst=x;", .msg = "invalid parameter \"burst=x\"" },
+        .{ .src = "limit_req_status 200;", .msg = "must be between 400 and 599" },
+        .{ .src = "satisfy some;", .msg = "invalid value \"some\"" },
+    };
+    for (cases) |cs| {
+        var failed: Diag = .{ .gpa = t.allocator };
+        defer failed.deinit();
+        const src = try std.fmt.allocPrint(t.allocator, "http {{ {s} }}", .{cs.src});
+        defer t.allocator.free(src);
+        try t.expectError(error.ConfigFailed, loadString(t.allocator, src, .{ .prefix = "/p", .conf_prefix = "/p" }, &failed));
+        t.expect(failed.has(cs.msg)) catch |e| {
+            for (failed.messages.items) |m| std.debug.print("got: {s}\n", .{m.text});
+            return e;
+        };
+    }
+}
+
+test "gzip starts from nginx defaults" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try loadString(t.allocator, "http { gzip on; server { } server { gzip off; gzip_types text/css; gzip_min_length 1k; } }", .{ .prefix = "/p", .conf_prefix = "/p" }, &diag);
+    defer destroy(t.allocator, cfg);
+    const on, const off = .{ cfg.servers[0].conf, cfg.servers[1].conf };
+    try t.expect(on.gzip and !off.gzip);
+    try t.expectEqual(@as(u64, 20), on.gzip_min_length);
+    try t.expectEqual(@as(u64, 1024), off.gzip_min_length);
+    try t.expectEqual(@as(usize, 1), on.gzip_types.?.len);
+    try t.expectEqualStrings("text/css", off.gzip_types.?[0]);
+    try t.expectEqualStrings(html_type, off.gzip_types.?[1]);
+}
+
+test "user is resolved by a superuser and ignored otherwise" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const opts: Options = .{ .prefix = "/p", .conf_prefix = "/p" };
+    const src = "user no-such-user-here; http { }";
+    if (std.c.geteuid() == 0) {
+        try t.expectError(error.ConfigFailed, loadString(t.allocator, src, opts, &diag));
+        try t.expect(diag.has("unknown user \"no-such-user-here\""));
+    } else {
+        const cfg = try loadString(t.allocator, src, opts, &diag);
+        defer destroy(t.allocator, cfg);
+        try t.expect(cfg.user == null);
+        try t.expect(diag.has("super-user privileges, ignored"));
+    }
+}
+
+test "log paths are collected from every level once" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try loadString(t.allocator,
+        \\error_log /l/main;
+        \\http { access_log /l/http; server { access_log /l/server;
+        \\  location /a { access_log /l/a; location /a/b { error_log /l/b; } if ($arg_x) { access_log /l/if; } }
+        \\  location @n { access_log /l/named; }
+        \\  location /s { access_log /dev/stdout; error_log stderr; } } }
+    , .{ .prefix = "/p", .conf_prefix = "/p" }, &diag);
+    defer destroy(t.allocator, cfg);
+    const paths = try cfg.logPaths(t.allocator);
+    defer t.allocator.free(paths);
+    for ([_][]const u8{ "/l/main", "/l/server", "/l/a", "/l/b", "/l/if", "/l/named" }) |want| {
+        var seen: usize = 0;
+        for (paths) |path| seen += @intFromBool(eq(path, want));
+        try t.expectEqual(@as(usize, 1), seen);
+    }
+    try t.expectEqual(@as(usize, 6), paths.len);
 }
 
 test "a wildcard socket keeps each address's ssl and servers" {

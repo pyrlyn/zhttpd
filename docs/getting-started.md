@@ -81,9 +81,9 @@ the [[TLS-OPTIMIZATION|HTTPS/TLS report]].
 | `-q` | Suppress validation success messages and ignored-directive warnings |
 | `--strict` | Reject unknown and ignored nginx directives (Apache, OpenLiteSpeed and Caddy already reject unsupported directives) |
 | `--compatibility FORMAT` | Select a direct nginx, Apache, LiteSpeed or Caddy file; `self` requires a `.toml` file |
-| `--directives` | Print the supported/ignored directive table as Markdown |
+| `--directives` | Print the table of supported, ignored and refused directives as Markdown |
 | `-s SIGNAL` | Signal the master process using the configured PID file |
-| `-g DIRECTIVES` | Apply global overrides for workers and PID; daemon/master-process flags are accepted but do not change process mode |
+| `-g DIRECTIVES` | Apply global overrides for workers, `user` and PID; daemon/master-process flags are accepted but do not change process mode |
 
 TOML uses explicit module and compatibility settings; see
 [[configuration|native configuration]]. For direct nginx files, read the

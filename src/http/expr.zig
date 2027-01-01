@@ -15,6 +15,8 @@ pub const Var = union(enum) {
     server_addr,
     server_port,
     remote_addr,
+    binary_remote_addr,
+    remote_user,
     remote_port,
     document_root,
     realpath_root,

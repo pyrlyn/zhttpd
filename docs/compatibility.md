@@ -26,8 +26,11 @@ still covers serving through each adapter end to end.
 ## nginx
 
 Supported coverage includes the existing routing, static files, proxy, access
-rules, rewrite, include, HTTP/2, QUIC listeners and TLS. The full table is
-`zhttpd --directives`.
+rules, `auth_basic`, `limit_req`, `gzip`, `user`, rewrite, include, HTTP/2, QUIC
+listeners and TLS. The full table is `zhttpd --directives`.
+`auth_request` and `ssl_verify_client` are errors even without `--strict`, because the
+server would be open without them. Limits of each:
+[[nginx-configuration#Access control]] and the sections after it.
 `fastcgi_pass HOST:PORT` or an upstream name, `fastcgi_param NAME VALUE [if_not_empty]`,
 `fastcgi_index`, `fastcgi_read_timeout` and `fastcgi_intercept_errors` go through
 the shared FastCGI module. Unix FastCGI and `fastcgi_split_path_info` leave the

@@ -169,8 +169,11 @@ responses pass through normally. No external compression library is required.
 
 JSON error mode covers server-generated errors and native handler exceptions.
 Application/upstream bodies and explicitly configured `error_page` responses
-keep their own formats. Existing nginx `auth_basic`, `auth_request`, `limit_req`
-and `gzip` directives remain unsupported; use these native policies instead.
+keep their own formats.
+
+The nginx adapter has its own [[nginx-configuration#Access control|`auth_basic`]] and
+[[nginx-configuration#Request rate|`limit_req`]], and its `gzip` uses the compression
+described here. `auth_request` is refused.
 
 ## Configured native applications and TLS
 
