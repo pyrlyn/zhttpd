@@ -149,7 +149,7 @@ plugins. Coverage is not complete for every upstream directive. Details:
 
 | Format | How to select it | Scope and limits |
 | --- | --- | --- |
-| Native TOML | `config.toml` with `[server] compatibility = "self"` | First-class settings for modules, routes, TLS, ACME, logging and the load balancer. `[http]` tables are allowed only in this mode. See [native configuration](docs/configuration.md). |
+| Native TOML | `config.toml` with `[server] compatibility = "self"` | First-class settings for modules, servers, routes, TLS, ACME, logging and the load balancer. `[http]` tables are allowed only in this mode. See [native configuration](docs/configuration.md). |
 | nginx | `compatibility = "nginx"` and `server.config`, or a direct `-c file.conf` | nginx-style blocks, includes, variables, static files, proxy, rewrite, TLS, HTTP/2 and QUIC listeners, and FastCGI. Unknown or ignored directives warn by default; `--strict` turns them into errors. `auth_request` and `ssl_verify_client` are errors, because the server would be open without them. Dynamic modules, `stream`/`mail` and several features are not implemented. |
 | Apache | `compatibility = "apache"` with a TOML wrapper, or `--compatibility apache -c FILE` | ServerRoot, Listen, VirtualHost, limited Directory/Location, SSL, Include, one HTTP `ProxyPass`, Alias, and common log formats. Unsupported directives are rejected. `.htaccess`, RewriteRule and arbitrary Apache modules are not executed. |
 | OpenLiteSpeed | `compatibility = "litespeed"` | Native `httpd_config.conf` plus vhost files: listeners, maps, docRoot, static contexts and vhssl. `$SERVER_ROOT` and `$VH_ROOT` work. Enterprise configs in Apache syntax need the Apache mode. Built-in log rotation is not emulated. |

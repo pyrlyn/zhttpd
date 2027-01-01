@@ -44,7 +44,8 @@ large uploads, proxy, upstream choice, reuse and certificate checks, ACLs, limit
 `tests/protocol_gaps_e2e.py` (`zig build test-protocol-gaps`) covers HTTP/2 without
 TLS, WebSocket over HTTP/2 and HTTP/3, request trailers, QUIC Retry, clients that
 move to another worker's socket, and requests that finish during a reload. The suite also tests
-all config adapters and module gates, log contents/escaping/USR1 reopening,
+all config adapters and module gates, several native servers with their own
+names, addresses and certificates, log contents/escaping/USR1 reopening,
 the nginx access directives (authentication, rate limit over several workers, gzip,
 refused directives; the change of account only when the tests run as root),
 all three WebSocket SDK examples with the same contract, FastCGI framing and a

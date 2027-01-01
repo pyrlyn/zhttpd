@@ -28,7 +28,8 @@ http {
 Both inherit from `http` into `server`. Legacy `listen ... ssl http2` is also
 accepted. QUIC requires
 TLS 1.3. Use `Alt-Svc` as above to advertise HTTP/3 to browsers; UDP must be
-reachable. Protocol settings fail configuration validation when the binary
+reachable. The native format has `alt_svc = true` for this, see
+[[configuration#TLS, HTTP/2 and HTTP/3]]. Protocol settings fail configuration validation when the binary
 was built without their dependencies.
 
 The default `zig build` remains an HTTP/1.x build without external libraries.
