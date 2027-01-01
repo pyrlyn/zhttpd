@@ -51,7 +51,7 @@ pub const RequestData = struct {
     pub fn init(data: *RequestData) void {
         // Do not copy undefined buffers: that would commit every mapped page.
         data.req.reset();
-        data.up.fd = -1;
+        data.up.link = null;
         data.up.phase = .idle;
         data.up.request_owned = null;
     }
@@ -59,7 +59,6 @@ pub const RequestData = struct {
 
 pub const Conn = struct {
     tag: Tag align(8) = .{ .kind = .client },
-    up_tag: Tag align(8) = .{ .kind = .upstream },
     w: *Worker = undefined,
     fd: c_int align(8) = -1,
     ssl: ?*tls.SSL = null,
@@ -1001,7 +1000,7 @@ test "request storage is detached on idle and initialized again on reuse" {
     const storage = first.data.?;
     @memset(first.rbuf, 0xa5);
     first.req.nheaders = 3;
-    first.up.fd = 123;
+    first.up.link = @ptrFromInt(8);
     try first.body.appendSlice(t.allocator, "upload");
     first.releaseData();
     try t.expect(first.data == null);
@@ -1009,7 +1008,7 @@ test "request storage is detached on idle and initialized again on reuse" {
     try t.expect(second.acquireData());
     try t.expect(second.data.? == storage);
     try t.expectEqual(@as(usize, 0), second.req.nheaders);
-    try t.expectEqual(@as(c_int, -1), second.up.fd);
+    try t.expect(second.up.link == null);
     try t.expect(second.up.request_owned == null);
     try t.expectEqual(@as(u8, 0xa5), second.rbuf[0]);
     try t.expectEqual(@as(u8, 0xa5), second.rbuf[rbuf_size - 1]);

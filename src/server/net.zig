@@ -146,6 +146,7 @@ pub const SockAddr = extern union {
     any: c.sockaddr,
     in: c.sockaddr.in,
     in6: c.sockaddr.in6,
+    un: c.sockaddr.un,
     storage: c.sockaddr.storage,
 };
 
@@ -285,8 +286,31 @@ pub fn accept(lfd: c_int) union(enum) { ok: Accepted, again, err: c_int } {
 
 /// Start a non-blocking connect. Returns the fd (connection may be in progress).
 pub fn connectStart(a: Addr, err_out: *c_int) ?c_int {
-    const fam: c_uint = if (a.family == .v4) c.AF.INET else c.AF.INET6;
-    const fd = c.socket(fam, c.SOCK.STREAM, 0);
+    var sa: SockAddr = undefined;
+    const len = toSockAddr(a, &sa);
+    const fd = connectTo(&sa.any, len, err_out) orelse return null;
+    setNoDelay(fd);
+    return fd;
+}
+
+/// Longest path of a Unix socket, without its NUL.
+pub const unix_path_max = @typeInfo(@FieldType(c.sockaddr.un, "path")).array.len - 1;
+
+/// Start a non-blocking connect to a Unix socket.
+pub fn connectUnix(path: [:0]const u8, err_out: *c_int) ?c_int {
+    var sa = std.mem.zeroes(c.sockaddr.un);
+    sa.family = c.AF.UNIX;
+    if (path.len > unix_path_max) {
+        err_out.* = @backingInt(c.E.NAMETOOLONG);
+        return null;
+    }
+    @memcpy(sa.path[0..path.len], path);
+    if (comptime @hasField(c.sockaddr.un, "len")) sa.len = @sizeOf(c.sockaddr.un);
+    return connectTo(@ptrCast(&sa), @sizeOf(c.sockaddr.un), err_out);
+}
+
+fn connectTo(sa: *const c.sockaddr, len: c.socklen_t, err_out: *c_int) ?c_int {
+    const fd = c.socket(sa.family, c.SOCK.STREAM, 0);
     if (fd < 0) {
         err_out.* = errno();
         return null;
@@ -294,10 +318,7 @@ pub fn connectStart(a: Addr, err_out: *c_int) ?c_int {
     setCloexec(fd);
     _ = setNonblock(fd);
     setNoSigpipe(fd);
-    setNoDelay(fd);
-    var sa: SockAddr = undefined;
-    const len = toSockAddr(a, &sa);
-    if (c.connect(fd, &sa.any, len) != 0) {
+    if (c.connect(fd, sa, len) != 0) {
         const e = errno();
         if (e != @backingInt(c.E.INPROGRESS) and e != @backingInt(c.E.INTR)) {
             err_out.* = e;

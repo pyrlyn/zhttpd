@@ -40,7 +40,7 @@ pub fn request(c: *Conn) ![]u8 {
         };
         if (!replaced) try params.append(a, .{ .name = p.name, .value = value });
     }
-    return fcgi.encode(c.w.gpa, params.items, c.body.items);
+    return fcgi.encode(c.w.gpa, params.items, c.body.items, c.up.keep);
 }
 pub fn read(c: *Conn, output: []u8) net.Io {
     const up = c.up;
@@ -52,7 +52,7 @@ pub fn read(c: *Conn, output: []u8) net.Io {
         }
         if (up.fcgi_decoder.done) return .eof;
         if (up.fcgi_pos != up.fcgi_len) return .{ .err = 71 };
-        switch (net.read(up.fd, &up.fcgi_buffer)) {
+        switch (up.link.?.read(&up.fcgi_buffer)) {
             .ok => |n| {
                 up.fcgi_pos = 0;
                 up.fcgi_len = n;

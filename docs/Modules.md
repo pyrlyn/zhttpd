@@ -58,7 +58,7 @@ together is in [[Architecture]]; a per-file table is in [[development#Source map
 
 ### `fastcgi` and `wsgi`
 
-- Purpose: `fastcgi` is a FastCGI v1 responder codec, one request per transport connection.
+- Purpose: `fastcgi` is a FastCGI v1 responder codec, one request at a time per transport connection.
   `wsgi` is a marker module: WSGI applications run in the Python gateway and are reached over
   FastCGI.
 - Entry points: [`src/fastcgi.zig`](../src/fastcgi.zig), [`src/wsgi.zig`](../src/wsgi.zig); the

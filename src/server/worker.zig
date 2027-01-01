@@ -15,6 +15,7 @@ const request_pool_limit = 32;
 const conn_pool_limit = 512;
 const Tag = conn_mod.Tag;
 const proxy = @import("proxy.zig");
+const upstream = @import("upstream.zig");
 const response = @import("../http/response.zig");
 
 pub const Listener = struct {
@@ -82,6 +83,7 @@ pub const Worker = struct {
     current: ?*Conn = null,
     files: filecache.Cache = .{},
     rates: @import("policy.zig").Rates = .{},
+    upstreams: upstream.Pool = .{},
     replays: @import("application.zig").ReplayCache = .{},
     // One spare large-response buffer per worker, never one per idle connection.
     file_buffer_cache: ?[]u8 = null,
@@ -103,6 +105,11 @@ pub const Worker = struct {
         errdefer w.loop.deinit();
         w.files = try filecache.Cache.init(gpa, cfg.open_file_cache_max);
         errdefer w.files.deinit(gpa);
+        for (cfg.upstream_tls) |t| {
+            var diag: @import("../http/diag.zig").Diag = .{ .gpa = gpa };
+            defer diag.deinit();
+            t.ctx = try tls.makeUpstreamContext(gpa, t, &diag);
+        }
         // The master maps the zones before it forks; an embedded worker has its own.
         for (cfg.limit_zones) |zone| if (zone.limiter.slots.len == 0) {
             zone.limiter = try .init(zone.slots, true);
@@ -119,6 +126,11 @@ pub const Worker = struct {
         w.rates.deinit();
         while (w.active) |cn| cn.close();
         w.bury();
+        w.upstreams.deinit(w);
+        for (w.cfg.upstream_tls) |t| if (tls.enabled) if (t.ctx) |ctx| {
+            tls.freeContext(ctx);
+            t.ctx = null;
+        };
         while (w.pool) |cn| {
             w.pool = cn.next;
             w.gpa.destroy(cn);
@@ -259,6 +271,7 @@ pub const Worker = struct {
         for (w.listeners) |*l| multiplex.freeH3(l);
         // close everything
         while (w.active) |cn| cn.close();
+        w.upstreams.deinit(w);
         w.bury();
         w.clearFileBufferCache();
         tls.clearWriteBufferCache();
@@ -272,6 +285,7 @@ pub const Worker = struct {
             net.close(l.fd);
         }
         w.listeners = &.{};
+        w.upstreams.closeIdle(w);
         // idle keep-alive connections close now
         var it = w.active;
         while (it) |cn| {
@@ -336,7 +350,8 @@ pub const Worker = struct {
                 cn.drive();
             },
             .upstream => {
-                const cn: *Conn = @alignCast(@fieldParentPtr("up_tag", tag));
+                const link: *upstream.Link = @alignCast(@fieldParentPtr("tag", tag));
+                const cn = link.owner orelse return upstream.onIdleEvent(w, link);
                 if (cn.state != .proxy) return;
                 w.current = cn;
                 defer w.current = null;
@@ -443,6 +458,7 @@ pub const Worker = struct {
     }
 
     fn bury(w: *Worker) void {
+        w.upstreams.bury(w.gpa);
         while (w.graveyard) |cn| {
             w.graveyard = cn.grave_next;
             cn.grave_next = null;
@@ -457,6 +473,7 @@ pub const Worker = struct {
     }
 
     fn sweepTimeouts(w: *Worker) void {
+        w.upstreams.sweep(w);
         var it = w.active;
         while (it) |cn| {
             it = cn.next;
@@ -634,6 +651,7 @@ test "nested codec teardown preserves active traversal until batch recycling" {
     w.pool = null;
     w.pool_count = 0;
     w.graveyard = null;
+    w.upstreams = .{};
     w.nconns = 0;
     w.balancer = .{};
     var conns: [4]Conn = @splat(.{});
@@ -668,6 +686,7 @@ test "connection and request pools remain bounded after a concurrency spike" {
     w.pool_count = 0;
     w.active = null;
     w.graveyard = null;
+    w.upstreams = .{};
     w.nconns = 0;
     w.balancer = .{};
     w.request_pool = null;

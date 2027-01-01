@@ -151,14 +151,18 @@ pub const Builder = struct {
         lc.index = try b.a.alloc(http.expr.Expr, names.len);
         for (names, 0..) |v, i| lc.index[i] = try b.literal(v);
     }
+    /// Proxies to `http://` or `https://`, or to a bare `host:port`.
     pub fn proxy(b: *Builder, lc: *config.LocConf, n: Node, url: []const u8) Error!void {
-        const raw = if (std.mem.startsWith(u8, url, "http://")) url[7..] else url;
-        if (std.mem.indexOf(u8, raw, "://") != null) return b.fail(n, "only http upstreams are supported", .{});
+        const secure = std.mem.startsWith(u8, url, "https://");
+        const raw = if (secure) url[8..] else if (std.mem.startsWith(u8, url, "http://")) url[7..] else url;
+        if (std.mem.indexOf(u8, raw, "://") != null) return b.fail(n, "only http and https upstreams are supported", .{});
+        if (secure and !http.server.tls.enabled) return b.fail(n, "https upstreams require a build with TLS (-Dtls=true)", .{});
         const slash = std.mem.indexOfScalar(u8, raw, '/') orelse raw.len;
         const hostport = raw[0..slash];
         var addrs: std.ArrayList(http.addr.Addr) = .empty;
-        var port: u16 = 80;
-        if (http.addr.parseHostPort(hostport, 80)) |hp| {
+        const default_port: u16 = if (secure) 443 else 80;
+        var port = default_port;
+        if (http.addr.parseHostPort(hostport, default_port)) |hp| {
             port = hp.addr.port;
             try addrs.append(b.a, hp.addr);
         } else {
@@ -166,10 +170,28 @@ pub const Builder = struct {
             if (colon) |i| port = std.fmt.parseInt(u16, hostport[i + 1 ..], 10) catch return b.fail(n, "invalid upstream port", .{});
             if (!http.os.resolve(b.a, if (colon) |i| hostport[0..i] else hostport, port, &addrs)) return b.fail(n, "cannot resolve upstream {s}", .{hostport});
         }
+        const peers = try b.a.alloc(config.Peer, addrs.items.len);
+        for (peers, addrs.items) |*peer, addr| peer.* = .{ .addr = addr };
+        lc.proxy = .{
+            .upstream = try b.upstream(hostport, peers),
+            .host = hostport,
+            .port = port,
+            .uri = if (slash < raw.len) try b.literal(raw[slash..]) else null,
+            .tls = if (secure) try config.shareUpstreamTls(b.cfg, b.a, lc.proxy_tls) else null,
+        };
+    }
+    /// Proxies to the Unix socket at `path`.
+    pub fn proxyUnix(b: *Builder, lc: *config.LocConf, n: Node, path: []const u8) Error!void {
+        if (path.len == 0 or path.len > config.unix_path_max) return b.fail(n, "invalid Unix socket path", .{});
+        const peers = try b.a.alloc(config.Peer, 1);
+        peers[0] = .{ .path = try b.a.dupeSentinel(u8, path, 0) };
+        lc.proxy = .{ .upstream = try b.upstream(path, peers), .host = "localhost", .port = 80, .uri = null };
+    }
+    fn upstream(b: *Builder, group: []const u8, peers: []config.Peer) Error!*config.Upstream {
         const u = try b.a.create(config.Upstream);
-        u.* = .{ .name = hostport, .addrs = try addrs.toOwnedSlice(b.a) };
+        u.* = .{ .name = group, .peers = peers };
         b.cfg.upstreams = try append(b.a, *config.Upstream, b.cfg.upstreams, u);
-        lc.proxy = .{ .upstream = u, .host = hostport, .port = port, .uri = if (slash < raw.len) try b.literal(raw[slash..]) else null };
+        return u;
     }
     pub fn number(b: *Builder, n: Node, value: []const u8) Error!u32 {
         return std.fmt.parseInt(u32, value, 10) catch b.fail(n, "invalid number {s}", .{value});

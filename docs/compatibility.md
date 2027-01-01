@@ -31,10 +31,14 @@ listeners and TLS. The full table is `zhttpd --directives`.
 `auth_request` and `ssl_verify_client` are errors even without `--strict`, because the
 server would be open without them. Limits of each:
 [[nginx-configuration#Access control]] and the sections after it.
-`fastcgi_pass HOST:PORT` or an upstream name, `fastcgi_param NAME VALUE [if_not_empty]`,
-`fastcgi_index`, `fastcgi_read_timeout` and `fastcgi_intercept_errors` go through
-the shared FastCGI module. Unix FastCGI and `fastcgi_split_path_info` leave the
-location with a safe 502 response and a warning.
+Upstreams: weights, backups, failure limits, connection reuse, `https://` with
+certificate checks and Unix sockets, described in
+[[nginx-configuration#HTTP reverse proxy]].
+`fastcgi_pass` with `HOST:PORT`, `unix:PATH` or an upstream name,
+`fastcgi_param NAME VALUE [if_not_empty]`, `fastcgi_index`, `fastcgi_read_timeout`,
+`fastcgi_keep_conn` and `fastcgi_intercept_errors` go through the shared FastCGI
+module. `fastcgi_split_path_info` leaves the location with a safe 502 response and
+a warning.
 
 Logging: `log_format`, `access_log`, `error_log`; http/server/location
 inheritance; multiple access files, error levels, `escape=default|json|none`,
@@ -105,7 +109,7 @@ extended logHeaders are not emulated and cause an error.
 ## Caddy
 
 A Caddyfile is accepted: site blocks, `http://` / `https://`, root, file_server
-(browse/index), respond, redir, a single reverse_proxy, literal header, handle
+(browse/index), respond, redir, a single reverse_proxy (http or https), literal header, handle
 with an exact path or a trailing `*`, and file imports. TLS requires an explicit
 cert/key pair or an HTTPS site that matches `[acme].domains` (or `domain`) in
 the TOML wrapper.

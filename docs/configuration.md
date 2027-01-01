@@ -519,6 +519,9 @@ websocket = true
 | `routes.path` | Required path, starting with `/` |
 | `routes.match` | `prefix` by default or `exact`; exact wins, then the longest prefix |
 | `routes.status` | 200–599, only with `response`; default 200 |
+| `routes.proxy` | `http://` or `https://` URL, or `host:port`; the certificate of an `https://` upstream is always checked |
+| `routes.proxy_ca` | File of the certificates trusted for this `https://` upstream; default the system's |
+| `routes.upstream_keepalive` | Idle connections that each worker keeps to this upstream; default 32 for `proxy` and 0 for `fastcgi` |
 
 Each route has **exactly one** action: `response`, `root`, `proxy`,
 `websocket=true`, `fastcgi` or `wsgi`. Unknown fields and repeated routes of
@@ -559,13 +562,20 @@ path = "/app/"
 wsgi = "127.0.0.1:9002"
 ```
 
-FastCGI v1, Responder role: TCP, a separate connection per request, the
-request body is buffered within `max_body_size`, and the response is
+`fastcgi` and `wsgi` take `host:port` or `unix:PATH`; a relative path is resolved
+like the other paths of the file.
+
+FastCGI v1, Responder role: the request body is buffered within `max_body_size`, and the response is
 streamed. PARAMS, STDIN, STDOUT, STDERR (drained, not turned into the
 response), END_REQUEST, CGI `Status`, Content-Type and Content-Length are
 supported. A connection or protocol error yields 502, a timeout 504; after the
-response has started the connection is closed. Unix sockets, multiplexing and
-reuse of FastCGI connections are not implemented.
+response has started the connection is closed. Multiplexing is not implemented.
+
+By default each request has its own connection. `upstream_keepalive` (in nginx
+files `fastcgi_keep_conn on`) reuses FastCGI connections one request after another.
+PHP-FPM and similar managers bind a process to every open connection, idle ones
+too, so keep the number of processes above `upstream_keepalive` times the number of
+workers. The bundled WSGI gateway always gets a connection per request.
 
 `SCRIPT_FILENAME` is built from `http.root` and the normalised URI. A Proxy
 header is not turned into HTTP_PROXY. For WSGI, SCRIPT_NAME is empty and

@@ -45,6 +45,8 @@ pub const LogFormat = runtime.LogFormat;
 pub const AccessLog = runtime.AccessLog;
 pub const Expires = runtime.Expires;
 pub const Upstream = runtime.Upstream;
+pub const Peer = runtime.Peer;
+const tls_enabled = @import("http").server.tls.enabled;
 pub const Proxy = runtime.Proxy;
 pub const CondKind = runtime.CondKind;
 pub const Cond = runtime.Cond;
@@ -362,23 +364,77 @@ const Builder = struct {
 
     fn buildUpstream(b: *Builder, d: *const Directive) !void {
         const u = try b.a.create(Upstream);
-        var addrs: std.ArrayList(Addr) = .empty;
+        u.* = .{ .name = d.args[0], .peers = &.{} };
+        var peers: std.ArrayList(Peer) = .empty;
         for (d.block.?) |*sd| {
             _ = b.check(sd, .{ .ups = true }) orelse continue;
+            if (std.mem.startsWith(u8, sd.name, "keepalive")) b.upstreamKeepalive(u, sd);
             if (!eq(sd.name, "server")) continue;
             if (sd.args.len < 1) {
                 b.emerg(sd, "invalid number of arguments in \"server\" directive", .{});
                 continue;
             }
-            for (sd.args[1..]) |p| {
-                const gop = try b.warned.getOrPut(b.a, p);
-                if (!gop.found_existing) b.warn(sd, "upstream server parameter \"{s}\" ignored", .{p});
-            }
-            try b.resolveInto(sd, sd.args[0], 80, &addrs);
+            var peer: Peer = .{};
+            for (sd.args[1..]) |p| try b.serverParameter(sd, &peer, p);
+            peer.effective_weight = peer.weight;
+            try b.addPeers(sd, sd.args[0], 80, peer, &peers);
         }
-        if (addrs.items.len == 0) b.emerg(d, "no servers are inside upstream", .{});
-        u.* = .{ .name = d.args[0], .addrs = try addrs.toOwnedSlice(b.a) };
+        if (peers.items.len == 0) b.emerg(d, "no servers are inside upstream", .{});
+        u.peers = try peers.toOwnedSlice(b.a);
         try b.upstreams.append(b.a, u);
+    }
+
+    fn serverParameter(b: *Builder, d: *const Directive, peer: *Peer, p: []const u8) !void {
+        if (eq(p, "backup")) {
+            peer.backup = true;
+        } else if (eq(p, "down")) {
+            peer.down = true;
+        } else if (std.mem.startsWith(u8, p, "fail_timeout=")) {
+            peer.fail_timeout_ms = parseTimeMs(p["fail_timeout=".len..]) orelse return b.emerg(d, "invalid parameter \"{s}\"", .{p});
+        } else if (std.mem.startsWith(u8, p, "weight=")) {
+            peer.weight = std.fmt.parseInt(u16, p["weight=".len..], 10) catch 0;
+            if (peer.weight == 0) b.emerg(d, "invalid parameter \"{s}\"", .{p});
+        } else if (std.mem.startsWith(u8, p, "max_fails=")) {
+            peer.max_fails = std.fmt.parseInt(u32, p["max_fails=".len..], 10) catch return b.emerg(d, "invalid parameter \"{s}\"", .{p});
+        } else if (std.mem.startsWith(u8, p, "max_conns=")) {
+            peer.max_conns = std.fmt.parseInt(u32, p["max_conns=".len..], 10) catch return b.emerg(d, "invalid parameter \"{s}\"", .{p});
+        } else {
+            const gop = try b.warned.getOrPut(b.a, p);
+            if (!gop.found_existing) b.warn(d, "upstream server parameter \"{s}\" ignored", .{p});
+        }
+    }
+
+    fn upstreamKeepalive(b: *Builder, u: *Upstream, d: *const Directive) void {
+        const value = d.args[0];
+        if (eq(d.name, "keepalive") or eq(d.name, "keepalive_requests")) {
+            const n = std.fmt.parseInt(u32, value, 10) catch return b.emerg(d, "invalid value \"{s}\" in \"{s}\" directive", .{ value, d.name });
+            if (eq(d.name, "keepalive")) u.keepalive = n else u.keepalive_requests = n;
+        } else {
+            const ms = b.timeArg(d) orelse return;
+            if (eq(d.name, "keepalive_time")) u.keepalive_time_ms = ms else u.keepalive_timeout_ms = ms;
+        }
+    }
+
+    /// Appends one server for each address of `target`, all with the settings of `peer`.
+    fn addPeers(b: *Builder, d: *const Directive, target: []const u8, default_port: u16, peer: Peer, out: *std.ArrayList(Peer)) !void {
+        var each = peer;
+        if (std.mem.startsWith(u8, target, "unix:")) {
+            const path = target["unix:".len..];
+            if (path.len == 0 or path[0] != '/' or path.len > runtime.unix_path_max) return b.emerg(d, "invalid Unix socket path in \"{s}\"", .{target});
+            each.path = try b.a.dupeSentinel(u8, path, 0);
+            return out.append(b.a, each);
+        }
+        var addrs: std.ArrayList(Addr) = .empty;
+        try b.resolveInto(d, target, default_port, &addrs);
+        for (addrs.items) |addr| {
+            each.addr = addr;
+            try out.append(b.a, each);
+        }
+    }
+
+    /// Routes with equal settings share one set, and so its certificates and idle connections.
+    fn upstreamTls(b: *Builder, settings: runtime.UpstreamTls) !*runtime.UpstreamTls {
+        return runtime.shareUpstreamTls(b.cfg, b.a, settings);
     }
 
     fn resolveInto(b: *Builder, d: *const Directive, hostport: []const u8, default_port: u16, out: *std.ArrayList(Addr)) !void {
@@ -623,12 +679,7 @@ const Builder = struct {
         } else if (eq(n, "client_max_body_size")) {
             lc.client_max_body_size = parseSize(a0) orelse return b.emerg(d, "\"client_max_body_size\" directive invalid value", .{});
         } else if (eq(n, "fastcgi_pass")) {
-            if (std.mem.startsWith(u8, a0, "unix:")) {
-                b.warn(d, "FastCGI Unix sockets are not supported; location answers 502", .{});
-                lc.unsupported_handler = "fastcgi_pass";
-                return;
-            }
-            if (std.mem.indexOfAny(u8, a0, "/$") != null) return b.emerg(d, "fastcgi_pass requires host:port or upstream name", .{});
+            if (std.mem.indexOfAny(u8, a0, "/$") != null and !std.mem.startsWith(u8, a0, "unix:/")) return b.emerg(d, "fastcgi_pass requires host:port or upstream name", .{});
             if (lc.proxy != null or lc.gateway != .http) return b.emerg(d, "duplicate content handler", .{});
             lc.gateway = .fastcgi;
             try b.pending_proxies.append(b.a, .{ .conf = lc, .target = try std.fmt.allocPrint(b.a, "http://{s}", .{a0}), .d = d });
@@ -643,6 +694,8 @@ const Builder = struct {
             lc.fastcgi_index = a0;
         } else if (eq(n, "fastcgi_read_timeout")) {
             lc.proxy_read_timeout_ms = b.timeArg(d) orelse return;
+        } else if (eq(n, "fastcgi_keep_conn")) {
+            lc.fastcgi_keep_conn = flag(d);
         } else if (eq(n, "fastcgi_intercept_errors")) {
             lc.proxy_intercept_errors = flag(d);
         } else if (eq(n, "proxy_pass")) {
@@ -665,6 +718,19 @@ const Builder = struct {
             lc.proxy_pass_request_headers = flag(d);
         } else if (eq(n, "proxy_intercept_errors")) {
             lc.proxy_intercept_errors = flag(d);
+        } else if (eq(n, "proxy_next_upstream")) {
+            lc.proxy_next_upstream = .{ .@"error" = false, .timeout = false };
+            for (d.args) |arg| {
+                if (eq(arg, "error")) lc.proxy_next_upstream.@"error" = true else if (eq(arg, "timeout")) lc.proxy_next_upstream.timeout = true else if (eq(arg, "non_idempotent")) lc.proxy_next_upstream.non_idempotent = true else if (!eq(arg, "off")) b.warn(d, "\"proxy_next_upstream\" condition \"{s}\" ignored", .{arg});
+            }
+        } else if (eq(n, "proxy_ssl_server_name")) {
+            lc.proxy_tls.server_name = flag(d);
+        } else if (eq(n, "proxy_ssl_verify")) {
+            lc.proxy_tls.verify = flag(d);
+        } else if (eq(n, "proxy_ssl_trusted_certificate")) {
+            lc.proxy_tls.ca_file = try b.fullConfPath(a0);
+        } else if (eq(n, "proxy_ssl_name")) {
+            lc.proxy_tls_name = b.compileExpr(d, a0);
         } else if (eq(n, "proxy_connect_timeout")) {
             lc.proxy_connect_timeout_ms = b.timeArg(d) orelse return;
         } else if (eq(n, "proxy_read_timeout")) {
@@ -1161,40 +1227,47 @@ const Builder = struct {
     fn resolveProxies(b: *Builder) !void {
         for (b.pending_proxies.items) |pp| {
             const t = pp.target;
-            if (std.mem.startsWith(u8, t, "https://")) {
-                b.emerg(pp.d, "https upstreams are not supported by zhttpd: \"{s}\"", .{t});
-                continue;
-            }
-            if (!std.mem.startsWith(u8, t, "http://")) {
+            const secure = std.mem.startsWith(u8, t, "https://");
+            if (!secure and !std.mem.startsWith(u8, t, "http://")) {
                 b.emerg(pp.d, "invalid URL prefix in \"{s}\"", .{t});
                 continue;
             }
-            const rest = t[7..];
-            const slash = std.mem.indexOfScalar(u8, rest, '/');
-            const hostport = if (slash) |s| rest[0..s] else rest;
-            const uri: ?Expr = if (slash) |s| b.compileExpr(pp.d, rest[s..]) else null;
+            if (secure and !tls_enabled) {
+                b.emerg(pp.d, "https upstreams require a build with TLS (-Dtls=true): \"{s}\"", .{t});
+                continue;
+            }
+            const settings = if (secure) try b.upstreamTls(pp.conf.proxy_tls) else null;
+            const default_port: u16 = if (secure) 443 else 80;
+            const rest = t[if (secure) 8 else 7..];
+            const local = std.mem.startsWith(u8, rest, "unix:");
+            // `http://unix:/path:/uri`: the socket path ends at the second colon.
+            const end = if (local) std.mem.indexOfScalarPos(u8, rest, "unix:".len, ':') else std.mem.indexOfScalar(u8, rest, '/');
+            const hostport = rest[0 .. end orelse rest.len];
+            const uri_text = if (end) |i| rest[if (local) i + 1 else i..] else "";
+            const uri: ?Expr = if (uri_text.len > 0) b.compileExpr(pp.d, uri_text) else null;
             if (std.mem.indexOfScalar(u8, hostport, '$') != null) {
                 const empty = try b.a.create(Upstream);
-                empty.* = .{ .name = hostport, .addrs = &.{} };
-                pp.conf.proxy = .{ .upstream = empty, .uri = uri, .host = hostport, .port = 80, .dyn_host = b.compileExpr(pp.d, hostport) };
+                empty.* = .{ .name = hostport, .peers = &.{}, .keepalive = 0 };
+                pp.conf.proxy = .{ .upstream = empty, .uri = uri, .host = hostport, .port = default_port, .dyn_host = b.compileExpr(pp.d, hostport), .tls = settings };
                 continue;
             }
             var ups: ?*Upstream = null;
             for (b.cfg.upstreams) |u| {
                 if (eq(u.name, hostport)) ups = u;
             }
-            var port: u16 = 80;
+            var port = default_port;
             if (ups == null) {
-                var addrs: std.ArrayList(Addr) = .empty;
-                try b.resolveInto(pp.d, hostport, 80, &addrs);
-                if (addrs.items.len == 0) continue;
-                port = addrs.items[0].port;
+                var peers: std.ArrayList(Peer) = .empty;
+                try b.addPeers(pp.d, hostport, default_port, .{}, &peers);
+                if (peers.items.len == 0) continue;
+                if (!local) port = peers.items[0].addr.port;
                 const u = try b.a.create(Upstream);
-                u.* = .{ .name = hostport, .addrs = try addrs.toOwnedSlice(b.a) };
+                u.* = .{ .name = hostport, .peers = try peers.toOwnedSlice(b.a) };
                 ups = u;
             }
-            const host = if (std.mem.endsWith(u8, hostport, ":80")) hostport[0 .. hostport.len - 3] else hostport;
-            pp.conf.proxy = .{ .upstream = ups.?, .uri = uri, .host = host, .port = port };
+            // As nginx does: a socket path is no host name.
+            const host = if (local) "localhost" else std.mem.cutSuffix(u8, hostport, if (secure) ":443" else ":80") orelse hostport;
+            pp.conf.proxy = .{ .upstream = ups.?, .uri = uri, .host = host, .port = port, .tls = settings };
         }
         for (b.if_confs.items) |ic| {
             if (ic.conf.proxy == null) ic.conf.proxy = ic.parent.proxy;
@@ -1738,4 +1811,110 @@ test "sendfile_max_chunk defaults, inheritance and disabling" {
     try t.expectEqual(@as(u64, 3 * 1024 * 1024), cfg.servers[1].locations[0].conf.sendfile_max_chunk);
     try t.expectEqual(@as(u64, 0), cfg.servers[1].locations[1].conf.sendfile_max_chunk);
     try t.expectEqual(@as(u64, 64 * 1024), cfg.servers[1].locations[2].conf.sendfile_max_chunk);
+}
+
+test "upstream servers, idle connections and Unix sockets" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const cfg = try loadString(t.allocator,
+        \\http {
+        \\  upstream app {
+        \\    server 127.0.0.1:9000 weight=3 max_conns=7;
+        \\    server unix:/run/app.sock max_fails=0 fail_timeout=1m backup slow_start=5s;
+        \\    server 127.0.0.1:9001 down;
+        \\    keepalive 4;
+        \\    keepalive_requests 10;
+        \\    keepalive_time 5m;
+        \\    keepalive_timeout 2s;
+        \\  }
+        \\  proxy_next_upstream error non_idempotent;
+        \\  server {
+        \\    listen 8080;
+        \\    location /app { proxy_pass http://app; }
+        \\    location /off { proxy_next_upstream off; proxy_pass http://unix:/run/web.sock:/base/; }
+        \\    location /php { fastcgi_pass unix:/run/php.sock; fastcgi_keep_conn on; }
+        \\  }
+        \\}
+    , .{ .prefix = "/p", .conf_prefix = "/p" }, &diag);
+    defer destroy(t.allocator, cfg);
+    const u = cfg.upstreams[0];
+    try t.expectEqual(@as(usize, 3), u.peers.len);
+    try t.expectEqual(@as(u32, 3), u.peers[0].weight);
+    try t.expectEqual(@as(u32, 3), u.peers[0].effective_weight);
+    try t.expectEqual(@as(u32, 7), u.peers[0].max_conns);
+    try t.expectEqual(@as(u32, 1), u.peers[0].max_fails);
+    try t.expectEqualStrings("/run/app.sock", u.peers[1].path.?);
+    try t.expect(u.peers[1].backup and u.peers[1].max_fails == 0 and u.peers[1].fail_timeout_ms == 60_000);
+    try t.expect(u.peers[2].down and !u.peers[0].down);
+    try t.expect(diag.has("upstream server parameter \"slow_start=5s\" ignored"));
+    try t.expectEqual([4]u32{ 4, 10, 300_000, 2_000 }, [4]u32{ u.keepalive, u.keepalive_requests, u.keepalive_time_ms, u.keepalive_timeout_ms });
+
+    const locations = cfg.servers[0].locations;
+    const app, const off, const php = .{ locations[0].conf, locations[1].conf, locations[2].conf };
+    try t.expectEqual(u, app.proxy.?.upstream);
+    try t.expectEqual(runtime.NextUpstream{ .timeout = false, .non_idempotent = true }, app.proxy_next_upstream);
+    try t.expectEqual(runtime.NextUpstream{ .@"error" = false, .timeout = false }, off.proxy_next_upstream);
+    try t.expectEqualStrings("/run/web.sock", off.proxy.?.upstream.peers[0].path.?);
+    try t.expectEqualStrings("/base/", off.proxy.?.uri.?.literal());
+    try t.expectEqualStrings("localhost", off.proxy.?.host);
+    try t.expectEqual(@as(u32, 32), off.proxy.?.upstream.keepalive);
+    try t.expectEqualStrings("/run/php.sock", php.proxy.?.upstream.peers[0].path.?);
+    try t.expect(php.fastcgi_keep_conn and !app.fastcgi_keep_conn);
+}
+
+test "bad upstream settings are errors" {
+    const t = std.testing;
+    const servers = [_]struct { args: []const u8, msg: []const u8 }{
+        .{ .args = "server 127.0.0.1:1 weight=0", .msg = "invalid parameter \"weight=0\"" },
+        .{ .args = "server 127.0.0.1:1 max_fails=x", .msg = "invalid parameter \"max_fails=x\"" },
+        .{ .args = "server 127.0.0.1:1 max_conns=-1", .msg = "invalid parameter \"max_conns=-1\"" },
+        .{ .args = "server 127.0.0.1:1 fail_timeout=soon", .msg = "invalid parameter \"fail_timeout=soon\"" },
+        .{ .args = "server unix:relative.sock", .msg = "invalid Unix socket path in \"unix:relative.sock\"" },
+        .{ .args = "server unix:/" ++ @as([200]u8, @splat('x')), .msg = "invalid Unix socket path" },
+        .{ .args = "server 127.0.0.1:1; keepalive many", .msg = "invalid value \"many\" in \"keepalive\" directive" },
+        .{ .args = "server 127.0.0.1:1; keepalive_requests -1", .msg = "invalid value \"-1\" in \"keepalive_requests\" directive" },
+    };
+    inline for (servers) |cs| {
+        var diag: Diag = .{ .gpa = t.allocator };
+        defer diag.deinit();
+        try t.expectError(error.ConfigFailed, loadString(t.allocator, "http { upstream u { " ++ cs.args ++ "; } }", .{ .prefix = "/p", .conf_prefix = "/p" }, &diag));
+        t.expect(diag.has(cs.msg)) catch |e| {
+            for (diag.messages.items) |m| std.debug.print("got: {s}\n", .{m.text});
+            return e;
+        };
+    }
+}
+
+test "https upstreams share equal TLS settings" {
+    const t = std.testing;
+    var diag: Diag = .{ .gpa = t.allocator };
+    defer diag.deinit();
+    const result = loadString(t.allocator,
+        \\http {
+        \\  proxy_ssl_trusted_certificate ca.pem;
+        \\  server {
+        \\    listen 8080;
+        \\    location /a { proxy_pass https://127.0.0.1; }
+        \\    location /b { proxy_pass https://127.0.0.1:444/x; proxy_ssl_name backend.test; }
+        \\    location /c { proxy_pass https://127.0.0.1:443; proxy_ssl_verify off; proxy_ssl_server_name off; }
+        \\    location /d { proxy_pass http://127.0.0.1; }
+        \\  }
+        \\}
+    , .{ .prefix = "/p", .conf_prefix = "/p/conf" }, &diag);
+    if (!tls_enabled) {
+        try t.expectError(error.ConfigFailed, result);
+        return t.expect(diag.has("https upstreams require a build with TLS"));
+    }
+    const cfg = try result;
+    defer destroy(t.allocator, cfg);
+    const l = cfg.servers[0].locations;
+    const a, const b, const c, const d = .{ l[0].conf.proxy.?, l[1].conf.proxy.?, l[2].conf.proxy.?, l[3].conf.proxy.? };
+    try t.expectEqual(@as(usize, 2), cfg.upstream_tls.len);
+    try t.expectEqual(a.tls, b.tls);
+    try t.expectEqualStrings("/p/conf/ca.pem", a.tls.?.ca_file.?);
+    try t.expect(a.tls.?.verify and a.tls.?.server_name and !c.tls.?.verify and !c.tls.?.server_name and d.tls == null);
+    try t.expectEqual([2]u16{ 443, 444 }, [2]u16{ a.upstream.peers[0].addr.port, b.upstream.peers[0].addr.port });
+    try t.expectEqualStrings("127.0.0.1", c.host);
+    try t.expectEqualStrings("backend.test", l[1].conf.proxy_tls_name.?.literal());
 }

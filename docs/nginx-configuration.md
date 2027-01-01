@@ -83,10 +83,78 @@ For this prefix location, the trailing `/` in `proxy_pass http://app/` replaces
 URI retains `/api/`. Backend availability is checked when processing a request,
 not by `-t`.
 
-Only HTTP upstreams are supported; `https://` upstreams are not implemented.
 Upstream error responses are passed through by default. To use local custom
 `error_page` rules for upstream errors, enable `proxy_intercept_errors on` in
 the proxy location. See [[error-pages|error handling]].
+
+### Choice of server
+
+```nginx
+upstream app {
+    server 10.0.0.1:9000 weight=3 max_fails=2 fail_timeout=5s;
+    server 10.0.0.2:9000 max_conns=100;
+    server unix:/run/app.sock backup;
+    keepalive 16;
+}
+```
+
+Requests go round by weight. A server that failed `max_fails` times (default 1)
+within `fail_timeout` (default 10 s) gets no requests for that long; then one
+request tries it again. An upstream with a single server is never taken out. A
+`backup` server serves only when no other can, and a `down` one never.
+`max_conns` limits the requests in progress; when every server is at its limit the
+answer is 502.
+
+A failure is a refused or broken connection or a timeout before the response
+starts. `proxy_next_upstream` (default `error timeout`) decides whether the request
+then goes to another server. `POST` and other requests that are not idempotent are
+not sent a second time unless `non_idempotent` is set. Status codes such as
+`http_502` are not counted as failures.
+
+### Connection reuse
+
+Connections to HTTP upstreams stay open after a response and serve later requests.
+`keepalive` in the `upstream` block limits the idle connections (default 32);
+`keepalive 0` closes each after its request. `keepalive_requests`, `keepalive_time`
+and `keepalive_timeout` limit the life of one connection. A location without an
+`upstream` block has its own connections with the same defaults;
+`proxy_set_header Connection close` turns the reuse off there. A connection is
+closed instead when the response has no certain end, asks for it, or is followed by
+bytes that belong to no response.
+
+An idle connection may be closed by the server just as a request is sent. Then an
+idempotent request is repeated on a new connection, and any other is answered with
+502. Keep the server's own idle timeout longer than `keepalive_timeout`.
+
+Everything here is counted by each worker for itself: with four workers and
+`keepalive 16` an upstream may see 64 idle connections, and `max_conns 100` allows
+400 requests. There are no active health checks, and `least_conn`, `ip_hash`,
+`hash` and `zone` are ignored. The target of a `proxy_pass` with variables gets a
+new connection each time unless it names an `upstream` block.
+
+### HTTPS upstreams
+
+```nginx
+location / {
+    proxy_pass https://backend.example.com;
+    # proxy_ssl_trusted_certificate /etc/ssl/private-ca.pem;
+    # proxy_ssl_name backend.example.com;
+}
+```
+
+A binary with TLS speaks TLS 1.2 or newer to `https://` upstreams; without TLS they
+are a configuration error. Unlike in nginx, `proxy_ssl_verify` and
+`proxy_ssl_server_name` are on by default: the certificate must be valid and carry
+the host of `proxy_pass`, or `proxy_ssl_name` if set. When `proxy_pass` names an
+`upstream` block, that name is the host. Trusted certificates are the system's (or
+`SSL_CERT_FILE` / `SSL_CERT_DIR`) unless `proxy_ssl_trusted_certificate` names a
+file. A failed check is answered with 502 and explained in the error log. Client
+certificates (`proxy_ssl_certificate`) are not supported.
+
+### Unix sockets
+
+`server unix:/path;`, `proxy_pass http://unix:/path:/uri;` and
+`fastcgi_pass unix:/path;` connect to a Unix socket. The path is absolute.
 
 ## TLS
 
@@ -196,14 +264,14 @@ Specific limitations matter when reusing an nginx config:
   does not check client certificates. See [[#Access control]].
 - `geo`, `limit_conn`, `set_real_ip_from` and `valid_referers` are ignored. An access
   rule or rate limit that depends on them does not work as in nginx.
-- FastCGI TCP responders are supported. Unix FastCGI and `fastcgi_split_path_info`
-  are unsupported and produce 502. uWSGI, SCGI, and gRPC handlers are not
-  implemented. See [[compatibility|adapter coverage]].
+- FastCGI responders are supported over TCP and Unix sockets.
+  `fastcgi_split_path_info` is unsupported and produces 502. uWSGI, SCGI, and gRPC
+  handlers are not implemented. See [[compatibility|adapter coverage]].
 - nginx dynamic modules cannot be loaded. `stream` and `mail` blocks are skipped.
 - The request header buffer is fixed at 16 KiB. Request bodies are buffered in
   memory up to `client_max_body_size`; body-buffer and temporary-file tuning
   directives are ignored.
-- Upstream weight, backup, and failure-tuning parameters are ignored. The
-  `resolver` directive does not configure a dynamic DNS resolver.
+- Upstream names are resolved when the configuration is loaded. The `resolver`
+  directive does not configure a dynamic DNS resolver.
 
 A successful configuration parse is not a claim of complete nginx behavior.
