@@ -230,7 +230,11 @@ fn server(b: *B, s: *C.Server, nodes: []Node, inherited: []Node, secure: *bool) 
             if (overridden) continue;
         }
         const loc = try b.location(s, n, n.args[0]);
-        if (eq(n.name, "ProxyPass")) try b.proxy(loc.conf, n, n.args[1]) else {
+        if (eq(n.name, "ProxyPass")) {
+            // Apache needs SSLProxyEngine for these, and does not check certificates by default.
+            if (std.ascii.startsWithIgnoreCase(n.args[1], "https:")) return b.fail(n, "only http upstreams are supported", .{});
+            try b.proxy(loc.conf, n, n.args[1]);
+        } else {
             loc.conf.alias = try b.literal(try b.fullPath(b.cfg.prefix, n.args[1]));
             loc.conf.alias_segments = true;
         }

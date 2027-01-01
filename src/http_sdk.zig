@@ -49,6 +49,8 @@ pub fn serve(address: []const u8, routes: []const Route, options: Options) !void
 /// Config and callback captures must remain alive until this function returns.
 pub fn serveConfig(cfg: *http.config.Config) !void {
     if (running) return error.AlreadyRunning;
+    // nginx's `user` is for a master with workers; here it would change the caller itself.
+    if (cfg.user != null) return error.UserRequiresMasterProcess;
     running = true;
     defer running = false;
     const a = std.heap.c_allocator;

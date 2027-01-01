@@ -23,7 +23,10 @@ tags:
 | `src/http/error_page.zig`, `src/http/assets/` | Branded HTML, CSS and icon |
 | `src/server/worker.zig`, `loop.zig`, `conn.zig` | Event loop, workers, connections and buffers |
 | `src/server/router.zig`, `handler.zig`, `vars.zig` | Host/location matching, request phases and variables |
-| `src/server/proxy.zig` | HTTP upstream handling |
+| `src/server/policy.zig`, `basic_auth.zig` | Access checks, rate limits, CORS and JWT |
+| `src/http/htpasswd.zig`, `src/http/limiter.zig` | Password file hashes and the shared request limiter |
+| `src/server/proxy.zig` | HTTP and FastCGI requests to upstreams |
+| `src/server/upstream.zig` | Choice of the upstream server, idle connections, TLS to upstreams |
 | `src/server/tls.zig`, `aws_lc.c` | Nonblocking TLS and optional AWS-LC adapter |
 | `src/server/multiplex.zig`, `multiplex.c` | HTTP/2 and HTTP/3 stream transport |
 | `modules/quic/` | In-tree QUIC v1 / HTTP/3 / QPACK package (zquic) |
